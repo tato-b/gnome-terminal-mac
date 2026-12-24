@@ -33,6 +33,7 @@ frameworks = contents / 'Frameworks'
 helpers = contents / 'Helpers'
 resources = contents / 'Resources'
 share = resources / 'share'
+ubuntu = args.prefix.parent / 'ubuntu/usr/share'  # packages from there, see deps.sh
 prefs = helpers / 'GNOME Terminal Preferences.app' / 'Contents'
 
 
@@ -178,7 +179,43 @@ def add_schemas():
     copy(args.stage / 'lib/gnome-terminal/gschemas.compiled', share / 'gnome-terminal/gschemas.compiled')
 
 
+def add_theme():
+    """The look of Ubuntu: GTK theme, fonts and the sound of the bell"""
+    theme = share / 'themes/Yaru/gtk-3.0'
+    for name in ('gtk.css', 'gtk-dark.css', 'gtk.gresource'):
+        copy(ubuntu / 'themes/Yaru/gtk-3.0' / name, theme / name)
+    # Command shortcuts for text fields, without turning off the ones with
+    # Control. GTK adds all of Adwaita to the theme when this file is missing.
+    keys = 'themes/Mac/gtk-3.0/gtk-keys.css'
+    css = (args.prefix / 'share' / keys).read_text()
+    css = re.sub(r'^ *(unbind|bind "(<shift>)?<ctrl>).*\n', '', css, flags=re.M)
+    (share / keys).parent.mkdir(parents=True)
+    (share / keys).write_text(css)
+    # Ubuntu Mono is not here since it would replace the one that is installed
+    for f in (ubuntu / 'fonts/truetype/ubuntu').glob('UbuntuSans*.ttf'):
+        copy(f, share / 'fonts' / f.name)
+    # There is no player for Ogg files on every supported system
+    (share / 'sounds').mkdir()
+    run('afconvert', '-f', 'caff', '-d', 'LEI16', ubuntu / 'sounds/Yaru/stereo/bell.oga',
+        share / 'sounds/bell.caf')
+
+
 def add_icons():
+    # From Yaru all symbolic icons, and those with colors that dialogs show.
+    # Adwaita has the ones that are missing, like Humanity does on Ubuntu.
+    yaru = share / 'icons/Yaru'
+    source = ubuntu / 'icons/Yaru'
+    for f in source.glob('*/*/*'):
+        if (f.name.endswith('-symbolic.svg') or
+                re.fullmatch(r'(dialog-\w+|(org\.gnome|utilities)[.-][Tt]erminal)\.(png|svg)', f.name)):
+            if f.exists():
+                copy(f, yaru / f.relative_to(source))
+    index = (source / 'index.theme').read_text()
+    index, n = re.subn(r'^Inherits=.*$', 'Inherits=Adwaita,hicolor', index, flags=re.M)
+    if n != 1:
+        sys.exit('error: unexpected index.theme in Yaru')
+    (yaru / 'index.theme').write_text(index)
+
     adwaita = share / 'icons/Adwaita'
     shutil.copytree(args.brew / 'share/icons/Adwaita', adwaita,
                     ignore=shutil.ignore_patterns('cursors', '*.cache'))
@@ -186,7 +223,7 @@ def add_icons():
     shutil.copytree(args.stage / 'share/icons/hicolor', hicolor,
                     ignore=shutil.ignore_patterns('*.cache'))
     copy(args.brew / 'share/icons/hicolor/index.theme', hicolor / 'index.theme')
-    for d in (adwaita, hicolor):
+    for d in (yaru, adwaita, hicolor):
         run('chmod', '-R', 'u+w', d)
         run(args.prefix / 'bin/gtk-update-icon-cache', '-q', '-f', '-t', d)
 
@@ -301,6 +338,9 @@ def add_licenses():
         lines.append(f'{name} (built with the patches in macos/patches)')
         for f in (args.prefix.parent / 'src' / name).glob('COPYING*'):
             copy(f, dest / f'{name}-{f.name}')
+    for f in sorted((ubuntu / 'doc').glob('*/copyright')):
+        lines.append(f'{f.parent.name} (from Ubuntu 24.04)')
+        copy(f, dest / f'{f.parent.name}-copyright')
     (dest / 'components.txt').write_text('\n'.join(lines) + '\n')
 
 
@@ -342,6 +382,7 @@ if args.app.exists():
     shutil.rmtree(args.app)
 add_programs()
 add_schemas()
+add_theme()
 add_icons()
 add_translations()
 add_help()

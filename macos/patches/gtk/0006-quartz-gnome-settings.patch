@@ -1,0 +1,101 @@
+From 0907aede199537eecc9906c358b96c18eb6a56fd Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:44:30 +0400
+Subject: [PATCH] quartz: Take the theme, icons and font from the GNOME
+ settings
+
+Like on Wayland, but only if the app brings the schema. Also turn off
+animations when "Reduce motion" is on.
+---
+ gdk/quartz/gdkevents-quartz.c | 63 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/gdk/quartz/gdkevents-quartz.c b/gdk/quartz/gdkevents-quartz.c
+index f9e43d1..3e9cb1c 100644
+--- a/gdk/quartz/gdkevents-quartz.c
++++ b/gdk/quartz/gdkevents-quartz.c
+@@ -29,6 +29,8 @@
+ 
+ #include <gdk/gdkdisplayprivate.h>
+ 
++#include <gio/gio.h>
++
+ #include "gdkscreen.h"
+ #include "gdkkeysyms.h"
+ #include "gdkquartz.h"
+@@ -1856,11 +1858,72 @@ _gdk_quartz_screen_broadcast_client_message (GdkScreen *screen,
+   /* Not supported. */
+ }
+ 
++/* The settings that GNOME keeps in GSettings, if the app brings the schema for them */
++static gboolean
++get_desktop_setting (const gchar *name,
++                     GValue      *value)
++{
++  static const struct {
++    const char *name;
++    const char *key;
++  } keys[] = {
++    { "gtk-theme-name", "gtk-theme" },
++    { "gtk-icon-theme-name", "icon-theme" },
++    { "gtk-font-name", "font-name" },
++  };
++  static GSettings *settings;
++  static gboolean initialized;
++  guint i;
++
++  if (!initialized)
++    {
++      GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
++      GSettingsSchema *schema = NULL;
++
++      initialized = TRUE;
++      if (source)
++        schema = g_settings_schema_source_lookup (source, "org.gnome.desktop.interface", TRUE);
++      if (schema)
++        {
++          settings = g_settings_new_full (schema, NULL, NULL);
++          g_settings_schema_unref (schema);
++        }
++    }
++
++  if (!settings)
++    return FALSE;
++
++  for (i = 0; i < G_N_ELEMENTS (keys); i++)
++    {
++      if (strcmp (name, keys[i].name) == 0)
++        {
++          g_value_take_string (value, g_settings_get_string (settings, keys[i].key));
++          return TRUE;
++        }
++    }
++
++  return FALSE;
++}
++
+ gboolean
+ _gdk_quartz_screen_get_setting (GdkScreen   *screen,
+                                 const gchar *name,
+                                 GValue      *value)
+ {
++  if (get_desktop_setting (name, value))
++    return TRUE;
++
++  if (strcmp (name, "gtk-enable-animations") == 0)
++    {
++      GDK_QUARTZ_ALLOC_POOL;
++
++      g_value_set_boolean (value, ![[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]);
++
++      GDK_QUARTZ_RELEASE_POOL;
++
++      return TRUE;
++    }
++
+   if (strcmp (name, "gtk-double-click-time") == 0)
+     {
+       NSUserDefaults *defaults;
+-- 
+2.54.0 (Apple Git-157)
+

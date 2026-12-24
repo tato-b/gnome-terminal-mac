@@ -238,6 +238,25 @@ dup_bus_path(void)
   return g_build_filename(get_runtime_dir(), "bus", nullptr);
 }
 
+#if defined(TERMINAL_SERVER) || defined(TERMINAL_PREFERENCES)
+
+/* Makes the fonts in the app available to this process */
+static void
+register_fonts(void)
+{
+  @autoreleasepool {
+    auto const dir = [[NSString stringWithUTF8String:data_dir] stringByAppendingPathComponent:@"fonts"];
+    auto const urls = [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:dir]
+                                                  includingPropertiesForKeys:nil
+                                                                     options:0
+                                                                       error:nil];
+    for (NSURL* url in urls)
+      CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, nullptr);
+  }
+}
+
+#endif
+
 void
 terminal_macos_early_init(void)
 {
@@ -258,6 +277,11 @@ terminal_macos_early_init(void)
     gs_free char* resources = g_build_filename(bundle_path, "Contents", "Resources", nullptr);
     g_setenv("GTK_DATA_PREFIX", resources, true);
     g_setenv("GTK_EXE_PREFIX", resources, true);
+
+#if defined(TERMINAL_SERVER) || defined(TERMINAL_PREFERENCES)
+    // Before anything looks for fonts, since Pango does that only once
+    register_fonts();
+#endif
   }
 
   /* There is no dconf service on macOS. Without this, glib would use
@@ -615,18 +639,8 @@ terminal_macos_init_gtk(void)
 
   // GTK uses 72 dpi here, but one point is 1/72 inch only on paper: everywhere
   // else it assumes 96 dpi. Use that, so that font sizes mean the same as they
-  // do on Linux, and keep the size of the text in the user interface.
+  // do on Linux.
   auto const settings = gtk_settings_get_default();
-  gs_free char* font_name = nullptr;
-  g_object_get(settings, "gtk-font-name", &font_name, nullptr);
-  auto const desc = pango_font_description_from_string(font_name ? font_name : "");
-  auto const size = pango_font_description_get_size(desc);
-  if (size > 0 && !pango_font_description_get_size_is_absolute(desc)) {
-    pango_font_description_set_size(desc, size * 72 / 96);
-    gs_free char* new_font_name = pango_font_description_to_string(desc);
-    g_object_set(settings, "gtk-font-name", new_font_name, nullptr);
-  }
-  pango_font_description_free(desc);
   g_object_set(settings, "gtk-xft-dpi", 96 * PANGO_SCALE, nullptr);
 }
 

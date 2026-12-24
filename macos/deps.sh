@@ -13,6 +13,16 @@ VTE_VERSION=0.84.3
 VTE_SHA256=eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d
 VTE_URL=https://download.gnome.org/sources/vte/0.84/vte-$VTE_VERSION.tar.xz
 
+# What Ubuntu 24.04 looks like: theme, icons, sounds and fonts. These are its
+# own packages, with the theme compiled; the versions don't change anymore.
+UBUNTU_URL=https://launchpad.net/ubuntu/+archive/primary/+files
+UBUNTU_PACKAGES="
+yaru-theme-gtk_24.04.2-0ubuntu1_all.deb a9d263006997e4f45c0bd35273e0046a67720f7529ba812cd3a17088166e18de
+yaru-theme-icon_24.04.2-0ubuntu1_all.deb 16d957e51d9699105551d50f47fb788e33d91f706ae7cdfcb3e36386c2d8a138
+yaru-theme-sound_24.04.2-0ubuntu1_all.deb 16f9b7c5ac12338f49594e60bdd489dde488c930309217512562f7bf28d7d781
+fonts-ubuntu_0.869+git20240321-0ubuntu1_all.deb 52c09a231239029c0b53167d7dffd0c9d6a714d5eaf83e758fc15c9718e3b653
+"
+
 fetch() { # url sha256
   local file="$DOWNLOADS/${1##*/}"
   if [ ! -f "$file" ] || ! echo "$2  $file" | shasum -a 256 -c - >/dev/null 2>&1; then
@@ -74,4 +84,17 @@ if [ "$changed" = yes ] || [ ! -f "$PREFIX/lib/libvte-2.91.dylib" ]; then
   # fast_float, fmt and simdutf are bundled with the VTE tarball
   build vte -Dgtk3=true -Dgtk4=false -Dgir=false -Dvapi=false -Ddocs=false \
     -Dglade=false -D_systemd=false --force-fallback-for=fast_float,fmt,simdutf
+fi
+
+stamp=$(echo "$UBUNTU_PACKAGES" | shasum -a 256)
+if [ "$(cat "$WORK/ubuntu/.stamp" 2>/dev/null)" != "$stamp" ]; then
+  rm -rf "${WORK:?}/ubuntu"
+  mkdir -p "$WORK/ubuntu"
+  while read -r deb sha256; do
+    [ -n "$deb" ] || continue
+    fetch "$UBUNTU_URL/$deb" "$sha256"
+    # Data files only: nothing in these packages gets run
+    tar xOf "$DOWNLOADS/$deb" 'data.tar.*' | tar xf - -C "$WORK/ubuntu"
+  done <<< "$UBUNTU_PACKAGES"
+  echo "$stamp" > "$WORK/ubuntu/.stamp"
 fi
