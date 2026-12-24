@@ -18,6 +18,7 @@
  */
 
 #import <Cocoa/Cocoa.h>
+#import <CoreSpotlight/CoreSpotlight.h>
 #import <Carbon/Carbon.h>
 #include <dlfcn.h>
 #include <objc/message.h>
@@ -553,14 +554,15 @@ run_command (const char *line)
     for (GList *t = l; t; t = t->next, i++) {
       NSWindow *w = native_window (t->data);
       NSRect f = [w frame];
-      g_string_append_printf (out, "%d %s title=\"%s\" frame=%g,%g %gx%g style=%lx active=%d gtkfocus=%d fullscreen=%d zoomed=%d nr=%ld\n",
+      g_string_append_printf (out, "%d %s title=\"%s\" frame=%g,%g %gx%g style=%lx active=%d gtkfocus=%d fullscreen=%d zoomed=%d nr=%ld mini=%d\n",
                               i, G_OBJECT_TYPE_NAME (t->data),
                               GTK_IS_WINDOW (t->data) ? gtk_window_get_title (t->data) ?: "" : "",
                               f.origin.x, f.origin.y, f.size.width, f.size.height,
                               (unsigned long) [w styleMask], (int) [w isKeyWindow],
                               gtk_window_has_toplevel_focus (t->data),
                               ([w styleMask] & NSWindowStyleMaskFullScreen) != 0,
-                              gtk_window_is_maximized (t->data), (long) [w windowNumber]);
+                              gtk_window_is_maximized (t->data), (long) [w windowNumber],
+                              (int) [w isMiniaturized]);
     }
     g_list_free (l);
   } else if (!strcmp (c, "dump")) {
@@ -598,11 +600,41 @@ run_command (const char *line)
     g_string_append_printf (out, "%s\n", [[opened componentsJoinedByString:@"\n"] UTF8String]);
     [opened removeAllObjects];
   } else if (!strcmp (c, "reopen")) {
-    [[NSApp delegate] applicationShouldHandleReopen:NSApp hasVisibleWindows:shown_toplevels () != NULL];
+    /* Like AppKit, which doesn't count minimized windows */
+    BOOL visible = NO;
+    for (GList *t = shown_toplevels (); t; t = t->next)
+      visible |= ![native_window (t->data) isMiniaturized];
+    [[NSApp delegate] applicationShouldHandleReopen:NSApp hasVisibleWindows:visible];
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "openfile") && argc == 2) {
     [[NSApp delegate] application:NSApp openURLs:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]]]];
     g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "spotlight") && argc == 2) {
+    /* Our own items in the index */
+    CSSearchQueryContext *context = [[[CSSearchQueryContext alloc] init] autorelease];
+    context.fetchAttributes = @[@"title", @"contentDescription"];
+    CSSearchQuery *query = [[[CSSearchQuery alloc] initWithQueryString:@(argv[1]) queryContext:context] autorelease];
+    NSMutableString *found = [NSMutableString string];
+    dispatch_semaphore_t done = dispatch_semaphore_create (0);
+    query.foundItemsHandler = ^(NSArray<CSSearchableItem *> *items) {
+      for (CSSearchableItem *item in items)
+        [found appendFormat:@"%@\t%@\t%@\t%@\n", item.domainIdentifier, item.uniqueIdentifier,
+                            item.attributeSet.title, item.attributeSet.contentDescription];
+    };
+    query.completionHandler = ^(NSError *error) {
+      if (error) [found appendFormat:@"ERR %@\n", error];
+      dispatch_semaphore_signal (done);
+    };
+    [query start];
+    if (dispatch_semaphore_wait (done, dispatch_time (DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
+      g_string_append (out, "ERR timeout\n");
+    g_string_append (out, [found UTF8String]);
+  } else if (!strcmp (c, "choose") && argc == 2) {
+    /* What Spotlight does when an item is chosen */
+    NSUserActivity *activity = [[[NSUserActivity alloc] initWithActivityType:CSSearchableItemActionType] autorelease];
+    activity.userInfo = @{CSSearchableItemActivityIdentifier: @(argv[1])};
+    BOOL ok = [[NSApp delegate] application:NSApp continueUserActivity:activity restorationHandler:^(NSArray *a) {}];
+    g_string_append (out, ok ? "OK\n" : "ERR\n");
   } else if (!strcmp (c, "dockmenu")) {
     dump_menu ([[NSApp delegate] applicationDockMenu:NSApp], 0, out);
   } else if (!strcmp (c, "service") && argc == 3) {

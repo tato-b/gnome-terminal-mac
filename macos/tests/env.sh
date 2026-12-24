@@ -15,7 +15,7 @@ mkdir -p "$T/run" "$T/config" "$T/shots"
 module=$T/libgttest.dylib
 if [ ! -f "$module" ] || [ "$here/tests/gt-test-module.m" -nt "$module" ]; then
   cc -dynamiclib -o "$module" "$here/tests/gt-test-module.m" -fno-objc-arc -Wall \
-    $(pkg-config --cflags --libs gtk+-3.0 vte-2.91 gmodule-2.0) -framework Cocoa -framework Carbon \
+    $(pkg-config --cflags --libs gtk+-3.0 vte-2.91 gmodule-2.0) -framework Cocoa -framework Carbon -framework CoreSpotlight \
     -install_name @rpath/libgttest.dylib || return 1
   for lib in $(otool -L "$module" | awk '$1 ~ "^/" && $1 !~ "^/(usr/lib|System)/" {print $1}'); do
     install_name_tool -change "$lib" "@rpath/${lib##*/}" "$module" 2>/dev/null

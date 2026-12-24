@@ -655,4 +655,158 @@ WorkingDirectory=/usr/share
     run('echo $(tput cols)x$(tput lines)', '^90x20$')
 
 
+@test
+def window_states():
+    """Maximize with a double click on the header bar, minimize"""
+    reset()
+    n = active()
+    old = windows()[0]
+    header = find(n, type='TerminalHeaderbar')
+    for zoomed in True, False:
+        header.click(clicks=2, dx=header.w // 3)
+        wait(lambda: windows()[0]['zoomed'] == zoomed, f'zoomed: {zoomed}')
+        time.sleep(1)
+    now = windows()[0]
+    check((now['w'], now['h']) == (old['w'], old['h']), 'old size')
+    menu('Window', 'Maximize')
+    wait(lambda: windows()[0]['zoomed'], 'maximized from the menu')
+    menu('Window', 'Maximize')
+    # The first of the three buttons on the right
+    button = [w for w in widgets() if w.type == 'GtkButton' and w.y < 47][-3]
+    for minimize in button.click, lambda: key('cmd+m', n):
+        time.sleep(1)
+        minimize()
+        wait(lambda: windows()[0]['mini'], 'minimized')
+        time.sleep(1)
+        ctl('reopen')
+        wait(lambda: not windows()[0]['mini'], 'back')
+
+
+@test
+def exit_actions():
+    """What happens when the command ends or can't start"""
+    reset()
+    default = gsettings('get', 'org.gnome.Terminal.ProfilesList', 'default').strip("'")
+    path = f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{default}/'
+    gsettings('set', path, 'exit-action', 'hold')
+    time.sleep(0.5)
+    run('exit 3')
+    label = 'The child process exited normally with status 3.'
+    wait(lambda: any(w.text and label in w.text for w in widgets()), 'message')
+    ctl('winshot', active(), f'{T}/shots/infobar.png')
+    find(type='GtkLabel', text='Relaunch').click()
+    wait(lambda: not any(w.text and label in w.text for w in widgets()), 'message is gone')
+    time.sleep(1)
+    run('echo again $((1+1))', '^again 2$')
+    gsettings('set', path, 'use-custom-command', 'true')
+    gsettings('set', path, 'custom-command', '/nonexistent/shell')
+    time.sleep(0.5)
+    key('ctrl+shift+n')
+    wait(lambda: len(terms()) == 2, 'window')
+    wait(lambda: any(w.text and '/nonexistent/shell' in w.text for w in widgets()), 'error message')
+    gsettings('set', path, 'custom-command', "sh -c 'echo custom; exec cat'")
+    time.sleep(0.5)
+    key('ctrl+shift+n')
+    wait(lambda: len(terms()) == 3 and 'custom' in text(), 'custom command')
+
+
+@test
+def appearance():
+    """Colors, font, size, cursor and theme changes apply to open windows"""
+    reset()
+    default = gsettings('get', 'org.gnome.Terminal.ProfilesList', 'default').strip("'")
+    path = f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{default}/'
+
+    def pixel(name):
+        # Of an empty place in the terminal
+        f = f'{T}/shots/{name}.png'
+        time.sleep(0.8)
+        ctl('shot', active(), f)
+        subprocess.run(['sips', '-s', 'format', 'bmp', f, '--out', f'{T}/shots/{name}.bmp'],
+                       capture_output=True, check=True)
+        with open(f'{T}/shots/{name}.bmp', 'rb') as bmp:
+            data = bmp.read()
+        offset, w, h = (int.from_bytes(data[i:i + 4], 'little', signed=True) for i in (10, 18, 22))
+        bpp = int.from_bytes(data[28:30], 'little') // 8
+        stride = (w * bpp + 3) // 4 * 4
+        p = offset + stride * (abs(h) // 3) + (w // 2) * bpp
+        return tuple(data[p + 2 - i] for i in range(3))
+
+    def near(a, b):
+        return all(abs(x - y) < 14 for x, y in zip(a, b))
+
+    c = pixel('adwaita')
+    check(near(c, (0x1c, 0x1c, 0x1f)), f'Adwaita dark: {c}')
+    gsettings('set', path, 'background-color', '#204060')
+    c = pixel('blue')
+    check(near(c, (0x20, 0x40, 0x60)), f'blue: {c}')
+    width = windows()[0]['w']
+    gsettings('set', path, 'use-system-font', 'false')
+    gsettings('set', path, 'font', 'Menlo 20')
+    wait(lambda: windows()[0]['w'] > width, 'bigger font, bigger window')
+    for shape in 'ibeam', 'underline', 'block':
+        gsettings('set', path, 'cursor-shape', shape)
+    set_global('theme-variant', 'light')
+    time.sleep(0.5)
+    ctl('winshot', active(), f'{T}/shots/light.png')
+    set_global('theme-variant', 'dark')
+    time.sleep(0.5)
+    ctl('winshot', active(), f'{T}/shots/dark.png')
+    run('echo still $((1+1))', '^still 2$')
+
+
+@test
+def shortcut_settings():
+    """Changed shortcuts work right away"""
+    reset()
+    path = 'org.gnome.Terminal.Legacy.Keybindings:/org/gnome/terminal/legacy/keybindings/'
+    gsettings('set', path, 'new-tab', '<Control><Alt>y')
+    time.sleep(0.5)
+    key('ctrl+shift+t')
+    time.sleep(0.5)
+    check(ntabs() == 1, 'the old one is gone')
+    key('ctrl+alt+y')
+    wait(lambda: ntabs() == 2, 'the new one works')
+
+
+@test
+def spotlight():
+    """Spotlight knows the open terminals, and can bring them up"""
+    reset()
+    run('cd /usr/share')
+    key('ctrl+shift+t')
+    wait(lambda: ntabs() == 2, 'tab')
+    run('cd /private/var; sleep 60')
+
+    def items():
+        return [i.split('\t') for i in ctl('spotlight', 'title == "*"').splitlines() if i.startswith('terminals-')]
+
+    wait(lambda: any('sleep' in i[3] and '/private/var' in i[3] for i in items()), 'indexed', 20)
+    first = next(i for i in items() if '/usr/share' in i[3])
+    check(ctl('choose', first[1]) == 'OK\n', 'choose')
+    run('pwd', '^/usr/share$')
+    key('ctrl+shift+w')
+    wait(lambda: len(items()) == 1, 'removed', 20)
+
+
+# Not run by default, as it switches the space on the screen
+def fullscreen():
+    """Full screen with F11"""
+    reset()
+    key('F11')
+    wait(lambda: windows()[0]['fullscreen'], 'full screen')
+    time.sleep(1.5)
+    run('echo size $(tput cols)', r'^size \d\d\d$')
+    key('F11')
+    wait(lambda: not windows()[0]['fullscreen'], 'back')
+    time.sleep(1.5)
+    gt('--full-screen')
+    wait(lambda: any(w['fullscreen'] for w in windows()), '--full-screen')
+    time.sleep(1.5)
+
+
+if 'fullscreen' in sys.argv:
+    test(fullscreen)
+
+
 sys.exit(main())

@@ -82,11 +82,11 @@ def windows(program='gnome-terminal-server'):
     res = []
     for line in ctl('windows', program=program).splitlines():
         m = re.match(r'(\d+) (\S+) title="(.*)" frame=(\S+?),(\S+) (\d+)x(\d+) style=(\S+) active=(\d) '
-                     r'gtkfocus=(\d) fullscreen=(\d) zoomed=(\d) nr=(\d+)', line)
+                     r'gtkfocus=(\d) fullscreen=(\d) zoomed=(\d) nr=(\d+) mini=(\d)', line)
         if m:
             res.append(dict(n=int(m[13]), type=m[2], title=m[3], x=float(m[4]), y=float(m[5]), w=int(m[6]),
                             h=int(m[7]), style=int(m[8], 16), active=m[9] == '1', fullscreen=m[11] == '1',
-                            zoomed=m[12] == '1'))
+                            zoomed=m[12] == '1', mini=m[14] == '1'))
     return res
 
 
@@ -305,6 +305,8 @@ def main():
             continue
         start = time.time()
         try:
+            if not running():
+                reset()
             func()
             print(f'PASS {name}: {func.__doc__} ({time.time() - start:.1f} s)', flush=True)
         except Exception as e:
