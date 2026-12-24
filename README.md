@@ -1,3 +1,91 @@
+GNOME Terminal for macOS
+========================
+
+This is [GNOME Terminal](https://gitlab.gnome.org/GNOME/gnome-terminal) 3.60, the
+terminal of Ubuntu, built as a macOS app from upstream's source. It has the same
+windows, tabs, profiles, Preferences, shortcuts and command line options.
+[PORTING.md](PORTING.md) lists every feature with its state and explains how the
+port works. Upstream's own README starts [below](#gnome-terminal).
+
+Build
+-----
+
+You need an Apple silicon Mac, the command line tools (`xcode-select --install`)
+and [Homebrew](https://brew.sh). Then:
+
+```
+git clone https://github.com/tato-b/gnome-terminal-mac
+cd gnome-terminal-mac
+macos/build.sh --install
+```
+
+This installs missing Homebrew packages (`macos/Brewfile`), downloads the
+sources of GTK and VTE and checks them, builds everything, and installs
+
+- `~/Applications/GNOME Terminal.app`
+- `~/.local/bin/gnome-terminal`, a link to the command in the app
+- its manual page in `~/.local/share/man`
+
+Without `--install` the app stays in `build/macos`. `macos/build.sh --help` shows
+how to choose other places, or to sign with your own certificate. The app has all
+libraries inside, so Homebrew isn't needed to run it.
+
+To uninstall, delete those three files, and the settings in
+`~/.config/glib-2.0/settings/keyfile`.
+
+Use
+---
+
+Open it like any other app, or run `gnome-terminal` in a shell:
+
+```
+gnome-terminal --working-directory=/usr/share --geometry=100x30
+gnome-terminal --window --tab --tab
+gnome-terminal --wait -- vim notes.txt
+```
+
+- **Shortcuts** are those of GNOME Terminal: Ctrl+Shift+T for a tab, Ctrl+Shift+C
+  and V to copy and paste, Alt+1 for the first tab, and so on. Preferences ›
+  Shortcuts has all of them. The macOS ones, such as Cmd+C, work as well.
+- **Option** is Alt. If you need it for special characters, turn that off for one
+  or both keys in Preferences › General.
+- **F11** is taken by macOS for Show Desktop. Change that in System Settings ›
+  Keyboard › Keyboard Shortcuts › Mission Control, or use Ctrl+Cmd+F.
+- **Finder**: right click on a folder, Services › Open in GNOME Terminal.
+- **Shell integration**: to let the shell report its directory and title, add this
+  to `~/.bashrc` or `~/.zshrc`. New tabs open in the right directory without it, too.
+
+  ```
+  vte="$HOME/Applications/GNOME Terminal.app/Contents/Resources/share/gnome-terminal/vte.sh"
+  [ -n "$VTE_VERSION" ] && [ -r "$vte" ] && . "$vte"
+  ```
+- **Tools that remap keys**, like Karabiner-Elements, may need an exception for
+  terminals. The bundle ID is `io.github.tato-b.GnomeTerminal`.
+
+Settings that are not in Preferences can be changed with `gsettings`, which comes
+with Homebrew's glib. For example, to always show the tab bar:
+
+```
+export GSETTINGS_BACKEND=keyfile
+export GSETTINGS_SCHEMA_DIR="$HOME/Applications/GNOME Terminal.app/Contents/Resources/share/glib-2.0/schemas"
+gsettings set org.gnome.Terminal.Legacy.Settings tab-policy always
+```
+
+Test
+----
+
+`macos/tests/run.sh` tests the app in `build/macos` in a separate instance, without
+touching your settings, clipboard or open terminals.
+
+License
+-------
+
+GNU GPL version 3 or later, like GNOME Terminal itself, see [COPYING](COPYING). The
+app contains GTK, VTE and other libraries under their own licenses, which are
+listed in `Contents/Resources/licenses`.
+
+---
+
 GNOME Terminal
 ==============
 
