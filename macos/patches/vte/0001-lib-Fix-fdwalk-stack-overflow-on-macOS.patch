@@ -1,0 +1,108 @@
+From 6210015490944e107c834c458f4383810f980fd6 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 13:56:42 +0400
+Subject: [PATCH] lib: Fix fdwalk() stack overflow on macOS
+
+fdwalk() sized an on-stack array by the open file limit. With the limits
+that are usual on macOS (1048576, or unlimited) this overflowed the stack
+in the forked child, so no child process could be started at all.
+---
+ src/missing.cc | 62 +++++++++++++++++++++++++++++---------------------
+ 1 file changed, 36 insertions(+), 26 deletions(-)
+
+diff --git a/src/missing.cc b/src/missing.cc
+index c769fb4..65c0747 100644
+--- a/src/missing.cc
++++ b/src/missing.cc
+@@ -31,6 +31,7 @@
+ 
+ #ifdef __APPLE__
+ #include <libproc.h>
++#include <sys/mman.h>
+ #include <sys/proc_info.h>
+ #endif
+ 
+@@ -210,15 +211,6 @@ fdwalk(int (*cb)(void *data, int fd),
+ 
+ #endif
+ 
+-  auto const open_max = getrlimit_NOFILE_max();
+-  if (open_max == RLIM_INFINITY || open_max > G_MAXINT) {
+-    /* We cannot close infinitely many FDs, but we also must not
+-     * leak any FDs. Return an error.
+-     */
+-    errno = ENFILE;
+-    return -1;
+-  }
+-
+ #if defined(__APPLE__)
+   /* proc_pidinfo isn't documented as async-signal-safe but looking at the implementation
+    * in the darwin tree here:
+@@ -226,29 +218,47 @@ fdwalk(int (*cb)(void *data, int fd),
+    * https://opensource.apple.com/source/Libc/Libc-498/darwin/libproc.c.auto.html
+    *
+    * It's just a thin wrapper around a syscall, so it's probably okay.
++   *
++   * The buffer must not go on the stack or be sized by the FD limit: that limit
++   * is commonly 1048576 or unlimited, which overflows the stack, and it can also
++   * be lower than the number of FDs that are open. Ask for the size needed, and
++   * get the memory from mmap(), which is a plain syscall, too.
+    */
+   {
+-    char buffer[open_max * PROC_PIDLISTFD_SIZE];
+-    ssize_t buffer_size;
+-
+-    buffer_size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buffer, sizeof(buffer));
+-
+-    if (buffer_size > 0 &&
+-        sizeof(buffer) >= (size_t)buffer_size &&
+-        (buffer_size % PROC_PIDLISTFD_SIZE) == 0)
+-      {
+-        const struct proc_fdinfo *fd_info = (const struct proc_fdinfo *)buffer;
+-        size_t number_of_fds = (size_t)buffer_size / PROC_PIDLISTFD_SIZE;
+-
+-        for (size_t i = 0; i < number_of_fds; i++)
+-          if ((res = cb(data, fd_info[i].proc_fd)) != 0)
+-            break;
+-
+-        return res;
++    int const pid = getpid();
++    int const needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
++    if (needed > 0) {
++      size_t const buffer_size = size_t(needed) + 64 * PROC_PIDLISTFD_SIZE;
++      void* const buffer = mmap(nullptr, buffer_size, PROT_READ | PROT_WRITE,
++                                MAP_ANON | MAP_PRIVATE, -1, 0);
++      if (buffer != MAP_FAILED) {
++        int const filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buffer, int(buffer_size));
++        bool const ok = filled > 0 && (filled % PROC_PIDLISTFD_SIZE) == 0;
++        if (ok) {
++          auto const fd_info = reinterpret_cast<struct proc_fdinfo const*>(buffer);
++          int const number_of_fds = filled / PROC_PIDLISTFD_SIZE;
++
++          for (int i = 0; i < number_of_fds; i++)
++            if ((res = cb(data, fd_info[i].proc_fd)) != 0)
++              break;
++        }
++        munmap(buffer, buffer_size);
++        if (ok)
++          return res;
+       }
++    }
+   }
+ #endif
+ 
++  auto const open_max = getrlimit_NOFILE_max();
++  if (open_max == RLIM_INFINITY || open_max > G_MAXINT) {
++    /* We cannot close infinitely many FDs, but we also must not
++     * leak any FDs. Return an error.
++     */
++    errno = ENFILE;
++    return -1;
++  }
++
+   for (fd = 0; fd < int(open_max); fd++)
+       if ((res = cb (data, fd)) != 0)
+           break;
+-- 
+2.54.0 (Apple Git-157)
+

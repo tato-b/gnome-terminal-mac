@@ -1,0 +1,23 @@
+# Everything needed to build GNOME Terminal.app. Used by macos/build.sh.
+# Build tools
+brew "meson"
+brew "ninja"
+brew "pkgconf"
+brew "gettext"
+brew "vala"
+brew "itstool"
+brew "yelp-tools"
+brew "libxslt"
+brew "docbook"
+brew "docbook-xsl"
+brew "gobject-introspection"
+brew "fast_float"
+# Libraries; build.sh copies what is needed into the app
+brew "gtk+3"
+brew "vte3"
+brew "libhandy"
+brew "librsvg"
+brew "dbus"
+brew "gsettings-desktop-schemas"
+brew "adwaita-icon-theme"
+brew "hicolor-icon-theme"

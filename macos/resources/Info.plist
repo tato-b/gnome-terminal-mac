@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>GNOME Terminal</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.volume</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Script or program</string>
+			<key>CFBundleTypeRole</key>
+			<string>Shell</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.apple.terminal.shell-script</string>
+				<string>public.unix-executable</string>
+				<string>public.shell-script</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>gnome-terminal-server</string>
+	<key>CFBundleIconFile</key>
+	<string>org.gnome.Terminal</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>GNOME Terminal</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to control another app.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to use Bluetooth.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to access your calendar.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to use the camera.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to access your contacts.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2002–2019 Havoc Pennington, Mariano Suárez-Alvarez, Guilherme de S. Pastore, Christian Persch, Egmont Koblinger. GNU GPL version 3 or later.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to access devices on the local network.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to use your location.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to use the microphone.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to access your photos.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to access your reminders.</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<false/>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Open in GNOME Terminal</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>openWindowHere</string>
+			<key>NSPortName</key>
+			<string>GNOME Terminal</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Open in GNOME Terminal Tab</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>openTabHere</string>
+			<key>NSPortName</key>
+			<string>GNOME Terminal</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSSystemAdministrationUsageDescription</key>
+	<string>A program running in GNOME Terminal wants to administer this computer.</string>
+</dict>
+</plist>

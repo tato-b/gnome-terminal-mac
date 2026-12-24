@@ -1,0 +1,16 @@
+# Defaults that are different on macOS. They can all be changed in Preferences.
+
+[org.gnome.Terminal.Legacy.Profile]
+# Apps are not started from a login session on macOS, so ~/.profile and
+# /etc/profile only have an effect when the terminal reads them
+login-shell=true
+# The "Adwaita dark" color scheme
+use-theme-colors=false
+foreground-color='#FFFFFF'
+background-color='#1C1C1F'
+palette=['#241F31', '#C01C28', '#2EC27E', '#F5C211', '#1E78E4', '#9841BB', '#0AB9DC', '#C0BFBC', '#5E5C64', '#ED333B', '#57E389', '#F8E45C', '#51A1FF', '#C061CB', '#4FD2FD', '#F6F5F4']
+font='Ubuntu Mono,Menlo 14'
+
+[org.gnome.desktop.interface]
+# "Terminal system font". Menlo if Ubuntu Mono is not installed.
+monospace-font-name='Ubuntu Mono,Menlo 14'

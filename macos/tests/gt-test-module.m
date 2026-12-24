@@ -1,0 +1,435 @@
+/*
+ * gt-test-module: a GTK module that lets a test script drive a running
+ * GNOME Terminal process from the inside.
+ *
+ * It is loaded with GTK_MODULES=/path/to/libgttest.dylib and listens on the
+ * unix socket $GT_TEST_SOCKET_DIR/<program>.sock.  Each connection sends one
+ * command line and gets one reply.  Input events are created as NSEvents and
+ * queued on NSApp, so they take the same path through GDK's Quartz backend as
+ * real key presses and clicks.  No Accessibility or Screen Recording
+ * permission is needed, and other applications never see the events.
+ *
+ * Never load this into a terminal you are using for real work.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+#import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
+#include <dlfcn.h>
+#include <string.h>
+#include <gio/gio.h>
+#include <gio/gunixsocketaddress.h>
+#include <gtk/gtk.h>
+#include <gdk/gdkquartz.h>
+#include <gdk/quartz/gdkquartz-cocoa-access.h>
+
+static GSocketService *service;
+
+typedef CGImageRef (*WindowImageFunc) (CGRect, uint32_t, uint32_t, uint32_t);
+typedef char *(*GetTextFunc) (GtkWidget *, int);
+typedef void (*FeedChildFunc) (GtkWidget *, const char *, gssize);
+
+/* ---- lookup helpers ---- */
+
+static NSWindow *
+native_window (GtkWidget *widget)
+{
+  GdkWindow *w = gtk_widget_get_window (widget);
+  return w ? gdk_quartz_window_get_nswindow (gdk_window_get_toplevel (w)) : nil;
+}
+
+static GList *
+shown_toplevels (void)
+{
+  GList *res = NULL, *l = gtk_window_list_toplevels ();
+  for (GList *t = l; t; t = t->next)
+    if (gtk_widget_get_mapped (t->data) && gtk_widget_get_window (t->data))
+      res = g_list_prepend (res, t->data);
+  g_list_free (l);
+  return res;
+}
+
+static GtkWidget *
+toplevel_nr (int n)
+{
+  GList *l = shown_toplevels ();
+  GtkWidget *res = g_list_nth_data (l, n);
+  g_list_free (l);
+  return res;
+}
+
+static void
+prepend_cb (GtkWidget *w, gpointer data)
+{
+  GList **l = data;
+  *l = g_list_prepend (*l, w);
+}
+
+static GList *
+children_of (GtkWidget *w)
+{
+  GList *l = NULL;
+  if (GTK_IS_CONTAINER (w))
+    gtk_container_forall (GTK_CONTAINER (w), prepend_cb, &l);
+  return g_list_reverse (l);
+}
+
+static GtkWidget *
+find_mapped_type (GtkWidget *w, GType type)
+{
+  if (!gtk_widget_get_mapped (w))
+    return NULL;
+  if (G_TYPE_CHECK_INSTANCE_TYPE (w, type))
+    return w;
+  GList *c = children_of (w);
+  GtkWidget *res = NULL;
+  for (GList *t = c; t && !res; t = t->next)
+    res = find_mapped_type (t->data, type);
+  g_list_free (c);
+  return res;
+}
+
+static GtkWidget *
+terminal_of (GtkWidget *top)
+{
+  GType t = g_type_from_name ("VteTerminal");
+  return t && top ? find_mapped_type (top, t) : NULL;
+}
+
+/* ---- dumping ---- */
+
+static void
+dump_widget (GtkWidget *w, GtkWidget *top, int depth, GString *out)
+{
+  int x = 0, y = 0;
+  GtkAllocation a;
+
+  if (!gtk_widget_get_mapped (w))
+    return;
+  gtk_widget_get_allocation (w, &a);
+  gtk_widget_translate_coordinates (w, top, 0, 0, &x, &y);
+  const char *name = GTK_IS_BUILDABLE (w) ? gtk_buildable_get_name (GTK_BUILDABLE (w)) : NULL;
+  g_string_append_printf (out, "%*s%s id=%s %d,%d %dx%d%s%s", depth * 2, "",
+                          G_OBJECT_TYPE_NAME (w), name ? name : "-",
+                          x, y, a.width, a.height,
+                          gtk_widget_is_sensitive (w) ? "" : " insensitive",
+                          gtk_widget_has_focus (w) ? " FOCUS" : "");
+  if (GTK_IS_LABEL (w))
+    g_string_append_printf (out, " text=\"%s\"", gtk_label_get_text (GTK_LABEL (w)));
+  if (GTK_IS_ENTRY (w))
+    g_string_append_printf (out, " text=\"%s\"", gtk_entry_get_text (GTK_ENTRY (w)));
+  if (GTK_IS_TOGGLE_BUTTON (w))
+    g_string_append_printf (out, " active=%d", gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (w)));
+  if (GTK_IS_COMBO_BOX (w))
+    g_string_append_printf (out, " active=%d", gtk_combo_box_get_active (GTK_COMBO_BOX (w)));
+  g_string_append_c (out, '\n');
+
+  GList *c = children_of (w);
+  for (GList *t = c; t; t = t->next)
+    dump_widget (t->data, top, depth + 1, out);
+  g_list_free (c);
+}
+
+static void
+dump_menu (NSMenu *menu, int depth, GString *out)
+{
+  if ([menu delegate] && [[menu delegate] respondsToSelector:@selector (menuNeedsUpdate:)])
+    [[menu delegate] menuNeedsUpdate:menu];
+  for (NSMenuItem *i in [menu itemArray]) {
+    g_string_append_printf (out, "%*s%s%s%s%s%s mods=%lx\n", depth * 2, "",
+                            [i isSeparatorItem] ? "---" : [[i title] UTF8String],
+                            [i isEnabled] ? "" : " (disabled)",
+                            [i state] ? " (on)" : "",
+                            [[i keyEquivalent] length] ? " key=" : "",
+                            [[i keyEquivalent] UTF8String],
+                            (unsigned long) [i keyEquivalentModifierMask]);
+    if ([i submenu])
+      dump_menu ([i submenu], depth + 1, out);
+  }
+}
+
+/* ---- screenshots ---- */
+
+static gboolean
+shot_cairo (GtkWidget *top, const char *file)
+{
+  int scale = 2, w = gtk_widget_get_allocated_width (top), h = gtk_widget_get_allocated_height (top);
+  cairo_surface_t *s = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, w * scale, h * scale);
+  cairo_surface_set_device_scale (s, scale, scale);
+  cairo_t *cr = cairo_create (s);
+  gtk_widget_draw (top, cr);
+  cairo_destroy (cr);
+  gboolean ok = cairo_surface_write_to_png (s, file) == CAIRO_STATUS_SUCCESS;
+  cairo_surface_destroy (s);
+  return ok;
+}
+
+/* What the window server has for this window; a process may read its own windows. */
+static gboolean
+shot_native (GtkWidget *top, const char *file)
+{
+  WindowImageFunc f = (WindowImageFunc) dlsym (RTLD_DEFAULT, "CGWindowListCreateImage");
+  if (!f)
+    return FALSE;
+  CGImageRef img = f (CGRectNull, 1 << 3 /* including window */,
+                      (uint32_t) [native_window (top) windowNumber], 0);
+  if (!img)
+    return FALSE;
+  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:img];
+  NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+  CGImageRelease (img);
+  return [png writeToFile:[NSString stringWithUTF8String:file] atomically:YES];
+}
+
+/* ---- input ---- */
+
+static NSEventModifierFlags
+parse_mods (const char *str)
+{
+  NSEventModifierFlags f = 0;
+  g_auto(GStrv) v = g_strsplit (str, "+", -1);
+  for (int i = 0; v[i]; i++) {
+    if (!strcmp (v[i], "ctrl")) f |= NSEventModifierFlagControl | 0x1;
+    else if (!strcmp (v[i], "shift")) f |= NSEventModifierFlagShift | 0x2;
+    else if (!strcmp (v[i], "cmd")) f |= NSEventModifierFlagCommand | 0x8;
+    else if (!strcmp (v[i], "alt")) f |= NSEventModifierFlagOption | 0x20;
+    else if (!strcmp (v[i], "ralt")) f |= NSEventModifierFlagOption | 0x40;
+    else if (!strcmp (v[i], "fn")) f |= NSEventModifierFlagFunction;
+  }
+  return f;
+}
+
+static void
+post_key (NSWindow *win, int keycode, NSEventModifierFlags flags)
+{
+  for (int down = 1; down >= 0; down--) {
+    /* Let the system work out the characters for the current keyboard layout. */
+    CGEventRef cg = CGEventCreateKeyboardEvent (NULL, (CGKeyCode) keycode, down);
+    CGEventSetFlags (cg, (CGEventFlags) flags);
+    NSEvent *e = [NSEvent eventWithCGEvent:cg];
+    NSEvent *k = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                                  location:NSZeroPoint
+                             modifierFlags:flags
+                                 timestamp:[[NSProcessInfo processInfo] systemUptime]
+                              windowNumber:[win windowNumber]
+                                   context:nil
+                                characters:[e characters] ?: @""
+               charactersIgnoringModifiers:[e charactersIgnoringModifiers] ?: @""
+                                 isARepeat:NO
+                                   keyCode:keycode];
+    CFRelease (cg);
+    [NSApp postEvent:k atStart:NO];
+  }
+}
+
+static const char us_plain[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
+static const char us_shift[] = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>\t ~";
+
+static void
+type_text (NSWindow *win, const char *text)
+{
+  for (; *text; text++)
+    for (int k = 0; k < (int) sizeof us_plain - 1; k++) {
+      if (k == 10)
+        continue;
+      if (us_plain[k] == *text) { post_key (win, k, 0); break; }
+      if (us_shift[k] == *text) { post_key (win, k, NSEventModifierFlagShift | 0x2); break; }
+    }
+}
+
+static gboolean
+post_mouse (GtkWidget *top, const char *what, int button, double x, double y,
+            NSEventModifierFlags flags, int clicks)
+{
+  NSWindow *win = native_window (top);
+  NSEventType type;
+  static const NSEventType down[] = { NSEventTypeLeftMouseDown, NSEventTypeOtherMouseDown, NSEventTypeRightMouseDown };
+  static const NSEventType up[] = { NSEventTypeLeftMouseUp, NSEventTypeOtherMouseUp, NSEventTypeRightMouseUp };
+  static const NSEventType drag[] = { NSEventTypeLeftMouseDragged, NSEventTypeOtherMouseDragged, NSEventTypeRightMouseDragged };
+
+  if (button < 1 || button > 3)
+    return FALSE;
+  if (!strcmp (what, "down")) type = down[button - 1];
+  else if (!strcmp (what, "up")) type = up[button - 1];
+  else if (!strcmp (what, "drag")) type = drag[button - 1];
+  else if (!strcmp (what, "move")) type = NSEventTypeMouseMoved;
+  else return FALSE;
+
+  NSPoint p = NSMakePoint (x, [[win contentView] frame].size.height - y);
+  NSEvent *e = [NSEvent mouseEventWithType:type
+                                  location:p
+                             modifierFlags:flags
+                                 timestamp:[[NSProcessInfo processInfo] systemUptime]
+                              windowNumber:[win windowNumber]
+                                   context:nil
+                               eventNumber:0
+                                clickCount:clicks
+                                  pressure:1.0];
+  [NSApp postEvent:e atStart:NO];
+  return TRUE;
+}
+
+/* ---- commands ---- */
+
+static char *
+run_command (const char *line)
+{
+  int argc = 0;
+  g_auto(GStrv) argv = NULL;
+  g_autoptr(GError) err = NULL;
+  if (!g_shell_parse_argv (line, &argc, &argv, &err))
+    return g_strdup_printf ("ERR %s\n", err->message);
+
+  const char *c = argv[0];
+  GtkWidget *top = argc > 1 && g_ascii_isdigit (argv[1][0]) ? toplevel_nr (atoi (argv[1])) : NULL;
+  GString *out = g_string_new (NULL);
+
+#define NEED_TOP if (!top) { g_string_free (out, TRUE); return g_strdup ("ERR no such window\n"); }
+
+  if (!strcmp (c, "windows")) {
+    GList *l = shown_toplevels ();
+    int i = 0;
+    for (GList *t = l; t; t = t->next, i++) {
+      NSWindow *w = native_window (t->data);
+      NSRect f = [w frame];
+      g_string_append_printf (out, "%d %s title=\"%s\" frame=%g,%g %gx%g style=%lx active=%d gtkfocus=%d fullscreen=%d zoomed=%d nr=%ld\n",
+                              i, G_OBJECT_TYPE_NAME (t->data),
+                              GTK_IS_WINDOW (t->data) ? gtk_window_get_title (t->data) ?: "" : "",
+                              f.origin.x, f.origin.y, f.size.width, f.size.height,
+                              (unsigned long) [w styleMask], (int) [w isKeyWindow],
+                              gtk_window_has_toplevel_focus (t->data),
+                              ([w styleMask] & NSWindowStyleMaskFullScreen) != 0,
+                              gtk_window_is_maximized (t->data), (long) [w windowNumber]);
+    }
+    g_list_free (l);
+  } else if (!strcmp (c, "dump")) {
+    NEED_TOP;
+    dump_widget (top, top, 0, out);
+  } else if (!strcmp (c, "menubar")) {
+    dump_menu ([NSApp mainMenu], 0, out);
+  } else if (!strcmp (c, "shot") && argc == 3) {
+    NEED_TOP;
+    g_string_append (out, shot_cairo (top, argv[2]) ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "winshot") && argc == 3) {
+    NEED_TOP;
+    g_string_append (out, shot_native (top, argv[2]) ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "makekey")) {
+    /* Pretend the window became key, without taking focus from the user. */
+    NEED_TOP;
+    [native_window (top) becomeKeyWindow];
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification
+                                                        object:native_window (top)];
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "key") && argc == 4) {
+    NEED_TOP;
+    post_key (native_window (top), (int) strtol (argv[3], NULL, 0), parse_mods (argv[2]));
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "type") && argc == 3) {
+    NEED_TOP;
+    type_text (native_window (top), argv[2]);
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "mouse") && argc >= 6) {
+    NEED_TOP;
+    gboolean ok = post_mouse (top, argv[2], atoi (argv[3]), g_ascii_strtod (argv[4], NULL),
+                              g_ascii_strtod (argv[5], NULL), argc > 6 ? parse_mods (argv[6]) : 0,
+                              argc > 7 ? atoi (argv[7]) : 1);
+    g_string_append (out, ok ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "text")) {
+    NEED_TOP;
+    GetTextFunc f = (GetTextFunc) dlsym (RTLD_DEFAULT, "vte_terminal_get_text_format");
+    GtkWidget *t = terminal_of (top);
+    g_autofree char *s = f && t ? f (t, 1) : NULL;
+    g_string_append (out, s ? s : "ERR no terminal\n");
+  } else if (!strcmp (c, "feed") && argc == 3) {
+    NEED_TOP;
+    FeedChildFunc f = (FeedChildFunc) dlsym (RTLD_DEFAULT, "vte_terminal_feed_child");
+    GtkWidget *t = terminal_of (top);
+    if (f && t) {
+      g_autofree char *s = g_strcompress (argv[2]);
+      f (t, s, -1);
+    }
+    g_string_append (out, f && t ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "action") && argc == 3) {
+    NEED_TOP;
+    g_autofree char *name = NULL;
+    g_autoptr(GVariant) target = NULL;
+    if (!g_action_parse_detailed_name (argv[2], &name, &target, &err)) {
+      g_string_append_printf (out, "ERR %s\n", err->message);
+    } else {
+      char *dot = strchr (name, '.');
+      GActionGroup *g = dot ? (*dot = '\0', gtk_widget_get_action_group (top, name)) : NULL;
+      if (!g && !strcmp (name, "app"))
+        g = G_ACTION_GROUP (g_application_get_default ());
+      if (g && g_action_group_get_action_enabled (g, dot + 1)) {
+        g_action_group_activate_action (g, dot + 1, target);
+        g_string_append (out, "OK\n");
+      } else
+        g_string_append (out, "ERR no such action, or disabled\n");
+    }
+  } else if (!strcmp (c, "get") && argc == 3) {
+    NEED_TOP;
+    /* property of the active terminal widget */
+    GtkWidget *t = terminal_of (top);
+    GValue v = G_VALUE_INIT;
+    if (t && g_object_class_find_property (G_OBJECT_GET_CLASS (t), argv[2])) {
+      g_object_get_property (G_OBJECT (t), argv[2], &v);
+      g_autofree char *s = g_strdup_value_contents (&v);
+      g_string_append_printf (out, "%s\n", s);
+      g_value_unset (&v);
+    } else
+      g_string_append (out, "ERR\n");
+  } else
+    g_string_append (out, "ERR unknown command\n");
+
+  return g_string_free (out, FALSE);
+}
+
+static gboolean
+incoming_cb (GSocketService *s, GSocketConnection *conn, GObject *src, gpointer data)
+{
+  char buf[65536];
+  gsize n = 0;
+  GInputStream *in = g_io_stream_get_input_stream (G_IO_STREAM (conn));
+  while (n < sizeof buf - 1) {
+    gssize r = g_input_stream_read (in, buf + n, sizeof buf - 1 - n, NULL, NULL);
+    if (r <= 0)
+      break;
+    n += r;
+    if (memchr (buf, '\n', n))
+      break;
+  }
+  buf[n] = '\0';
+  g_strchomp (buf);
+  @autoreleasepool {
+    g_autofree char *reply = run_command (buf);
+    g_output_stream_write_all (g_io_stream_get_output_stream (G_IO_STREAM (conn)),
+                               reply, strlen (reply), NULL, NULL, NULL);
+  }
+  g_io_stream_close (G_IO_STREAM (conn), NULL, NULL);
+  return TRUE;
+}
+
+__attribute__ ((visibility ("default"))) void
+gtk_module_init (int *argc, char ***argv)
+{
+  const char *dir = g_getenv ("GT_TEST_SOCKET_DIR");
+  if (!dir || service)
+    return;
+  g_autofree char *base = g_path_get_basename ([[[NSProcessInfo processInfo] arguments][0] UTF8String]);
+  g_autofree char *path = g_strdup_printf ("%s/%s.sock", dir, base);
+  unlink (path);
+  service = g_socket_service_new ();
+  g_autoptr(GSocketAddress) addr = g_unix_socket_address_new (path);
+  g_autoptr(GError) err = NULL;
+  if (!g_socket_listener_add_address (G_SOCKET_LISTENER (service), addr, G_SOCKET_TYPE_STREAM,
+                                      G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, &err)) {
+    g_printerr ("gt-test-module: %s\n", err->message);
+    return;
+  }
+  g_signal_connect (service, "incoming", G_CALLBACK (incoming_cb), NULL);
+  g_socket_service_start (service);
+}
