@@ -543,6 +543,11 @@ terminal_factory_impl_create_instance (TerminalFactory *factory,
   if (have_new_window || (present_window_set && present_window))
     gtk_window_present (GTK_WINDOW (window));
 
+#ifdef __APPLE__
+  if (have_new_window || (present_window_set && present_window))
+    terminal_macos_client_window_presented ();
+#endif
+
   gs_free char *object_path = terminal_app_dup_screen_object_path (app, screen);
   terminal_factory_complete_create_instance (factory, invocation, object_path);
 

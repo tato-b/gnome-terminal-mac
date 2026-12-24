@@ -429,6 +429,36 @@ def preferences_profiles():
 
 
 @test
+def signals():
+    """Ending the app with a signal also ends its message bus"""
+    for sig in 'TERM', 'HUP':
+        reset()
+        pids = subprocess.run(['pgrep', '-f', f'{RUN}/bus.conf'], capture_output=True, text=True).stdout.split()
+        check(len(pids) == 1, f'one bus: {pids}')
+        server = subprocess.run(['ps', '-o', 'ppid=', '-p', terminal_pid()], capture_output=True, text=True).stdout.strip()
+        os.kill(int(server), getattr(__import__('signal'), 'SIG' + sig))
+        wait(lambda: not running(), 'server ends')
+        wait(lambda: subprocess.run(['pgrep', '-f', f'{RUN}/bus.conf'], capture_output=True).returncode == 1, 'bus ends')
+
+
+def terminal_pid():
+    """The process ID of the shell"""
+    run('echo pid=$$', r'^pid=\d+$')
+    return re.search(r'^pid=(\d+)$', text(), re.M)[1]
+
+
+@test
+def launch():
+    """Launching the app itself, like Finder does, opens one window"""
+    stop()
+    subprocess.Popen([f'{APP}/Contents/MacOS/gnome-terminal-server'], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait(lambda: len(terms()) == 1 and re.search(r'\$ $', text(0).rstrip('\n')), 'window')
+    time.sleep(1)
+    check(len(terms()) == 1, 'only one')
+
+
+@test
 def persistence():
     """Settings are kept after a restart"""
     default = gsettings('get', 'org.gnome.Terminal.ProfilesList', 'default').strip("'")

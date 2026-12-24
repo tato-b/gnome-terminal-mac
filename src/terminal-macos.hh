@@ -90,6 +90,9 @@ void terminal_macos_server_setup_app(GApplication* app);
 /* A client has asked for a terminal, and will now bring the app to the front */
 void terminal_macos_client_request(void);
 
+/* The window for that has been presented. It must end up in front of other apps. */
+void terminal_macos_client_window_presented(void);
+
 /* Lets macOS add the list of windows to the menu with that title */
 void terminal_macos_set_window_menu(char const* title);
 

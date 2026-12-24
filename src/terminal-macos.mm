@@ -40,10 +40,14 @@
 
 #include <glib/gi18n.h>
 #include <glib/gstdio.h>
+#include <glib-unix.h>
 
 #ifndef TERMINAL_CLIENT
 #include <gtk/gtk.h>
 #include <gdk/gdkquartz.h>
+G_BEGIN_DECLS /* it lacks this */
+#include <gdk/quartz/gdkquartz-cocoa-access.h>
+G_END_DECLS
 #include <vte/vte.h>
 #endif
 
@@ -60,6 +64,8 @@
 #endif
 
 #define ENV_RUNTIME_DIR "GNOME_TERMINAL_MACOS_RUNTIME_DIR"
+/* Launch test instances like the real app, not just as a program */
+#define ENV_LAUNCH_APP "GNOME_TERMINAL_MACOS_LAUNCH_APP"
 #define BUNDLE_ID "io.github.tato-b.GnomeTerminal"
 #define DBUS_NAME "org.freedesktop.DBus"
 #define DBUS_PATH "/org/freedesktop/DBus"
@@ -431,6 +437,12 @@ app_url(void)
 }
 
 static bool
+use_launch_services(void)
+{
+  return bundle_path && (!is_test_instance() || g_getenv(ENV_LAUNCH_APP));
+}
+
+static bool
 open_app(bool launch,
          bool activate,
          GError** error)
@@ -440,6 +452,14 @@ open_app(bool launch,
   config.addsToRecentItems = NO;
   if (launch)
     config.arguments = @[@"--no-window"];
+  if (is_test_instance()) {
+    auto const env = [NSMutableDictionary<NSString*, NSString*> dictionary];
+    for (auto name : {ENV_RUNTIME_DIR, "XDG_CONFIG_HOME", "HISTFILE"}) {
+      if (auto const value = g_getenv(name))
+        env[@(name)] = @(value);
+    }
+    config.environment = env;
+  }
 
   /* The handler is called on another queue */
   __block NSError* open_error = nil;
@@ -466,7 +486,7 @@ static bool
 launch_server(char const* app_id,
               GError** error)
 {
-  if (bundle_path && !is_test_instance() && g_str_equal(app_id, TERMINAL_APPLICATION_ID))
+  if (use_launch_services() && g_str_equal(app_id, TERMINAL_APPLICATION_ID))
     return open_app(true, true, error);
 
   /* A second instance, for development and tests */
@@ -476,6 +496,8 @@ launch_server(char const* app_id,
   char const* const argv[] = { exe, "--no-window", "--app-id", app_id, nullptr };
   return spawn_detached(argv, child_environ, -1, error);
 }
+
+static bool server_launched;
 
 gboolean
 terminal_macos_ensure_server(char const* app_id,
@@ -490,6 +512,7 @@ terminal_macos_ensure_server(char const* app_id,
 
   @autoreleasepool {
     if (!server_is_running(app_id)) {
+      server_launched = true;
       ok = launch_server(app_id, error);
 
       auto const start = g_get_monotonic_time();
@@ -520,7 +543,8 @@ terminal_macos_ensure_server(char const* app_id,
 void
 terminal_macos_activate_server(void)
 {
-  if (!bundle_path || is_test_instance())
+  /* A new one activates itself. Doing it here, too, makes the focus jump. */
+  if (!use_launch_services() || server_launched)
     return;
 
   @autoreleasepool {
@@ -987,6 +1011,17 @@ stop_bus(void)
 /* Set while we own the name on the bus */
 static bool stop_bus_at_exit;
 
+/* The default action would leave the bus running, since it skips atexit().
+ * After a crash that can't be helped; the next server uses, and stops, that bus.
+ */
+static gboolean
+exit_signal_cb(void* user_data)
+{
+  g_settings_sync();
+  exit(128 + GPOINTER_TO_INT(user_data));
+  return G_SOURCE_REMOVE;
+}
+
 static void
 stop_bus_atexit(void)
 {
@@ -1044,6 +1079,8 @@ terminal_macos_server_init(char const* app_id,
 
   stop_bus_at_exit = true;
   atexit(stop_bus_atexit);
+  for (auto sig : {SIGHUP, SIGINT, SIGTERM})
+    g_unix_signal_add(sig, exit_signal_cb, GINT_TO_POINTER(sig));
   return true;
 }
 
@@ -1110,6 +1147,8 @@ terminal_macos_new_terminal(char const* cwd,
                             char const* const* argv,
                             gboolean in_tab)
 {
+  open_window_on_launch = false; /* there is a window now */
+
   auto const app = g_application_get_default();
   auto const connection = g_application_get_dbus_connection(app);
   g_return_if_fail(connection != nullptr);
@@ -1328,14 +1367,54 @@ search_start(void)
 
 /* Cocoa */
 
+#define FRONT_CHECK_DELAY_MS 250
 #define CLIENT_REQUEST_TIMEOUT_US (3 * G_USEC_PER_SEC)
 
 static gint64 last_client_request = -CLIENT_REQUEST_TIMEOUT_US;
+static gint64 last_client_window = -CLIENT_REQUEST_TIMEOUT_US;
 
 void
 terminal_macos_client_request(void)
 {
   last_client_request = g_get_monotonic_time();
+}
+
+/* Launching the app also activates it, but then it has no window yet, and macOS
+ * may give the focus back to the app that was in front before.
+ */
+static gboolean
+bring_to_front_cb(void* user_data)
+{
+  auto const window = gtk_application_get_active_window(GTK_APPLICATION(g_application_get_default()));
+  auto const gdk_window = window ? gtk_widget_get_window(GTK_WIDGET(window)) : nullptr;
+  if (!gdk_window || (gdk_window_get_state(gdk_window) & GDK_WINDOW_STATE_ICONIFIED))
+    return G_SOURCE_REMOVE;
+
+  if (NSApp.active && NSApp.keyWindow)
+    return G_SOURCE_REMOVE;
+
+  [NSApp activateIgnoringOtherApps:YES];
+  [gdk_quartz_window_get_nswindow(gdk_window) makeKeyAndOrderFront:nil];
+  return G_SOURCE_REMOVE;
+}
+
+void
+terminal_macos_client_window_presented(void)
+{
+  last_client_window = g_get_monotonic_time();
+  g_idle_add(bring_to_front_cb, nullptr);
+  g_timeout_add(FRONT_CHECK_DELAY_MS, bring_to_front_cb, nullptr);
+}
+
+/* How long the request to open a file or for a service may take after launching */
+#define LAUNCH_REQUEST_DELAY_MS 500
+
+static gboolean
+open_launch_window_cb(void* user_data)
+{
+  if (open_window_on_launch)
+    terminal_macos_new_terminal(nullptr, nullptr, false);
+  return G_SOURCE_REMOVE;
 }
 
 @interface GnomeTerminalDelegate : NSObject <NSApplicationDelegate>
@@ -1347,10 +1426,36 @@ terminal_macos_client_request(void)
 {
   NSApp.servicesProvider = self;
 
-  /* Not when launched to open a file or for a service, those open their own window */
+  /* Not when launched to open a file or for a service, those open their own window.
+   * The key can also be false for other reasons, like after the app was killed.
+   */
   NSNumber* is_default = notification.userInfo[NSApplicationLaunchIsDefaultLaunchKey];
-  if (open_window_on_launch && (!is_default || is_default.boolValue))
-    terminal_macos_new_terminal(nullptr, nullptr, false);
+  if (!is_default || is_default.boolValue)
+    open_launch_window_cb(nullptr);
+  else
+    g_timeout_add(LAUNCH_REQUEST_DELAY_MS, open_launch_window_cb, nullptr);
+}
+
+- (void)applicationDidBecomeActive:(NSNotification*)notification
+{
+  if (g_get_monotonic_time() - last_client_request < CLIENT_REQUEST_TIMEOUT_US)
+    g_idle_add(bring_to_front_cb, nullptr);
+}
+
+/* The focus was lost right after opening a window. If the user hasn't clicked or
+ * typed since then, it was the previous app that got it back, see above.
+ */
+- (void)applicationDidResignActive:(NSNotification*)notification
+{
+  auto const elapsed = g_get_monotonic_time() - last_client_window;
+  if (elapsed > G_USEC_PER_SEC)
+    return;
+  for (auto type : {kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventKeyDown, kCGEventFlagsChanged}) {
+    if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, type) * G_USEC_PER_SEC < elapsed)
+      return;
+  }
+  last_client_window = -CLIENT_REQUEST_TIMEOUT_US; /* only once */
+  g_idle_add(bring_to_front_cb, nullptr);
 }
 
 /* Clicked in the Dock, or opened again */
