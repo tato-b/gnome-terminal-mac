@@ -1,0 +1,186 @@
+From 5f4cec469474b21ca5f97b35306d4c479414b490 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:13:57 +0400
+Subject: [PATCH] quartz: Make windows with client side decorations normal
+ windows
+
+---
+ gdk/quartz/GdkQuartzNSWindow.c | 19 +++++++++++++++++++
+ gdk/quartz/GdkQuartzView.c     | 16 ++++++++++++++++
+ gdk/quartz/gdkevents-quartz.c  | 21 ++++++++++++++++++---
+ gdk/quartz/gdkwindow-quartz.c  |  7 +++++--
+ gtk/gtkwindow.c                | 16 ++++++++++++++++
+ 5 files changed, 74 insertions(+), 5 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index 472fc41..60e6127 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -285,6 +285,25 @@ synthesize_configure_event(GdkWindow *window)
+   return self;
+ }
+ 
++/* Windows that draw their own title bar are normal windows, too. By default
++ * they are not, and get ignored by window switchers and window managers.
++ */
++-(NSString *)accessibilitySubrole
++{
++  GdkWindow *window = [[self contentView] gdkWindow];
++  GdkWindowImplQuartz *impl = window ? GDK_WINDOW_IMPL_QUARTZ (window->impl) : NULL;
++
++  if (impl && window->window_type == GDK_WINDOW_TOPLEVEL)
++    {
++      if (impl->type_hint == GDK_WINDOW_TYPE_HINT_NORMAL)
++        return NSAccessibilityStandardWindowSubrole;
++      if (impl->type_hint == GDK_WINDOW_TYPE_HINT_DIALOG)
++        return NSAccessibilityDialogSubrole;
++    }
++
++  return [super accessibilitySubrole];
++}
++
+ -(BOOL)canBecomeMainWindow
+ {
+   GdkWindow *window = [[self contentView] gdkWindow];
+diff --git a/gdk/quartz/GdkQuartzView.c b/gdk/quartz/GdkQuartzView.c
+index 99571e6..9c4e351 100644
+--- a/gdk/quartz/GdkQuartzView.c
++++ b/gdk/quartz/GdkQuartzView.c
+@@ -45,6 +45,7 @@
+ 
+       markedRange = NSMakeRange (NSNotFound, 0);
+       selectedRange = NSMakeRange (0, 0);
++      needsInvalidateShadow = YES;
+     }
+ 
+   [self setValue: @(YES) forKey: @"postsFrameChangedNotifications"];
+@@ -464,6 +465,18 @@ copy_rectangle_argb32 (cairo_surface_t *dest, cairo_surface_t *source,
+ 
+   self.layer.contents = NULL;
+   self.layer.contents = (id)CVPixelBufferGetIOSurface (pixels);
++
++  /* The shape of the shadow depends on the contents, once they are shown */
++  if (needsInvalidateShadow)
++    {
++      NSWindow *window = [[self window] retain];
++
++      needsInvalidateShadow = NO;
++      dispatch_async (dispatch_get_main_queue (), ^{
++        [window invalidateShadow];
++        [window release];
++      });
++    }
+ }
+ 
+ -(void)setNeedsInvalidateShadow: (BOOL)invalidate
+@@ -570,6 +583,9 @@ copy_rectangle_argb32 (cairo_surface_t *dest, cairo_surface_t *source,
+   if (GDK_WINDOW_DESTROYED (gdk_window))
+     return;
+ 
++  if (!NSEqualSizes ([self frame].size, frame.size) && ![self isOpaque])
++    needsInvalidateShadow = YES;
++
+   _gdk_quartz_unref_cairo_surface (gdk_window);
+   [super setFrame: frame];
+ 
+diff --git a/gdk/quartz/gdkevents-quartz.c b/gdk/quartz/gdkevents-quartz.c
+index 02b593e..f9e43d1 100644
+--- a/gdk/quartz/gdkevents-quartz.c
++++ b/gdk/quartz/gdkevents-quartz.c
+@@ -1475,9 +1475,24 @@ test_resize (NSEvent *event, GdkWindow *toplevel, gint x, gint y)
+        [event type] == GDK_QUARTZ_RIGHT_MOUSE_DOWN ||
+        [event type] == GDK_QUARTZ_OTHER_MOUSE_DOWN))
+     {
+-      if (x < GDK_LION_RESIZE ||
+-          x > toplevel->width - GDK_LION_RESIZE ||
+-          y > toplevel->height - GDK_LION_RESIZE)
++      NSUInteger mask = [toplevel_impl->toplevel styleMask];
++      gint border = GDK_LION_RESIZE;
++
++      if (!(mask & (NSWindowStyleMaskTitled | NSWindowStyleMaskFullScreen)))
++        {
++          /* No border, so the content extends to the edge: take less of it. The
++           * part of the resize area that is outside of the window remains. */
++          if (gdk_window_get_state (toplevel) & GDK_WINDOW_STATE_MAXIMIZED)
++            border = 0;
++          else
++            border = 2;
++        }
++      else if (mask & NSWindowStyleMaskFullScreen)
++        border = 0;
++
++      if (x < border ||
++          x > toplevel->width - border ||
++          y > toplevel->height - border)
+         return TRUE;
+     }
+ 
+diff --git a/gdk/quartz/gdkwindow-quartz.c b/gdk/quartz/gdkwindow-quartz.c
+index 9fe7f4a..ef8c326 100644
+--- a/gdk/quartz/gdkwindow-quartz.c
++++ b/gdk/quartz/gdkwindow-quartz.c
+@@ -2568,7 +2568,10 @@ gdk_quartz_window_set_decorations (GdkWindow       *window,
+       new_mask = GDK_QUARTZ_BORDERLESS_WINDOW;
+     }
+   else if (decorations == 0) {
+-      new_mask = GDK_QUARTZ_BORDERLESS_WINDOW | GDK_QUARTZ_MINIATURIZABLE_WINDOW;
++      /* Without RESIZABLE, the window would only be resizable by its shadow, and
++       * neither full screen mode nor window managers would work. */
++      new_mask = (GDK_QUARTZ_BORDERLESS_WINDOW | GDK_QUARTZ_MINIATURIZABLE_WINDOW |
++                  GDK_QUARTZ_RESIZABLE_WINDOW);
+     }
+   else
+     {
+@@ -2691,7 +2694,7 @@ gdk_quartz_window_get_decorations (GdkWindow       *window,
+     {
+       /* Borderless is 0, so we can't check it as a bit being set. */
+       if (impl &&
+-          [impl->toplevel styleMask] == GDK_QUARTZ_BORDERLESS_WINDOW)
++          !([impl->toplevel styleMask] & GDK_QUARTZ_TITLED_WINDOW))
+         {
+           *decorations = 0;
+         }
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 7572bf1..601874c 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -73,6 +73,10 @@
+ #include "x11/gdkx.h"
+ #endif
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++#include <gdk/quartz/gdkquartz.h>
++#endif
++
+ #ifdef GDK_WINDOWING_WIN32
+ #include "win32/gdkwin32.h"
+ #endif
+@@ -6864,6 +6868,14 @@ get_shadow_width (GtkWindow *window,
+   if (!_gtk_widget_is_toplevel (GTK_WIDGET (window)))
+     return;
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++  /* The system draws the shadow, and handles resizing at the edges. That way
++   * the window is as large as it looks, which matters for anything that
++   * arranges windows. */
++  if (GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (GTK_WIDGET (window))))
++    return;
++#endif
++
+   context = _gtk_widget_get_style_context (GTK_WIDGET (window));
+ 
+   gtk_style_context_save_to_node (context, priv->decoration_node);
+@@ -10468,6 +10480,10 @@ gtk_window_draw (GtkWidget *widget,
+               gtk_style_context_get_border (context, gtk_style_context_get_state (context), &border);
+               sum_borders (&border, &padding);
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++              /* This is the shadow, see get_shadow_width() */
++              if (!GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (widget)))
++#endif
+               gtk_render_background (context, cr,
+                                      window_border.left - border.left, window_border.top - border.top,
+                                      allocation.width -
+-- 
+2.54.0 (Apple Git-157)
+

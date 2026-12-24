@@ -1,0 +1,112 @@
+From 90f6cb6ac4b06d0dc33c956f37882127d7370c5e Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:54:00 +0400
+Subject: [PATCH] quartz: Keep requests to maximize a window before it is shown
+
+---
+ gdk/quartz/GdkQuartzNSWindow.c |  4 ++--
+ gdk/quartz/gdkwindow-quartz.c  | 34 ++++++++++++++++++++++++++++++++--
+ 2 files changed, 34 insertions(+), 4 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index 60e6127..fa17155 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -212,7 +212,7 @@ synthesize_configure_event(GdkWindow *window)
+   gboolean maximized = gdk_window_get_state (window) & GDK_WINDOW_STATE_MAXIMIZED;
+ 
+   /* In case the window is changed when maximized remove the maximized state */
+-  if (maximized && !inMaximizeTransition && !NSEqualRects (lastMaximizedFrame, [self frame]))
++  if (maximized && [self isVisible] && !inMaximizeTransition && !NSEqualRects (lastMaximizedFrame, [self frame]))
+     {
+       gdk_synthesize_window_state (window,
+                                    GDK_WINDOW_STATE_MAXIMIZED,
+@@ -235,7 +235,7 @@ synthesize_configure_event(GdkWindow *window)
+   const guint align = GDK_WINDOW_QUARTZ_ALIGNMENT / scale;
+ 
+   /* see same in windowDidMove */
+-  if (maximized && !inMaximizeTransition && !NSEqualRects (lastMaximizedFrame, [self frame]))
++  if (maximized && [self isVisible] && !inMaximizeTransition && !NSEqualRects (lastMaximizedFrame, [self frame]))
+     {
+       gdk_synthesize_window_state (window,
+                                    GDK_WINDOW_STATE_MAXIMIZED,
+diff --git a/gdk/quartz/gdkwindow-quartz.c b/gdk/quartz/gdkwindow-quartz.c
+index ef8c326..fd68886 100644
+--- a/gdk/quartz/gdkwindow-quartz.c
++++ b/gdk/quartz/gdkwindow-quartz.c
+@@ -1156,10 +1156,13 @@ gdk_quartz_window_destroy_foreign (GdkWindow *window)
+ /* FIXME: This might be possible to simplify with client-side windows. Also
+  * note that already_mapped is not used yet, see the x11 backend.
+ */
++static gboolean window_is_fullscreen (GdkWindow *window);
++
+ static void
+ gdk_window_quartz_show (GdkWindow *window, gboolean already_mapped)
+ {
+   GdkWindowImplQuartz *impl = gdk_window_get_quartz_impl (window);
++  GdkWindowState requested = already_mapped ? 0 : window->state;
+   gboolean focus_on_map;
+ 
+   if (!impl)
+@@ -1193,8 +1196,18 @@ gdk_window_quartz_show (GdkWindow *window, gboolean already_mapped)
+ 
+   gdk_synthesize_window_state (window, GDK_WINDOW_STATE_WITHDRAWN, 0);
+ 
+-  if (window->state & GDK_WINDOW_STATE_MAXIMIZED)
+-    gdk_window_maximize (window);
++  /* These have been requested before the window was shown */
++  if (requested & GDK_WINDOW_STATE_MAXIMIZED)
++    {
++      gdk_synthesize_window_state (window, GDK_WINDOW_STATE_MAXIMIZED, 0);
++      gdk_window_maximize (window);
++    }
++
++  if ((requested & GDK_WINDOW_STATE_FULLSCREEN) && !window_is_fullscreen (window))
++    {
++      gdk_synthesize_window_state (window, GDK_WINDOW_STATE_FULLSCREEN, 0);
++      gdk_window_fullscreen (window);
++    }
+ 
+   if (window->state & GDK_WINDOW_STATE_ICONIFIED)
+     gdk_window_iconify (window);
+@@ -1507,6 +1520,11 @@ gdk_window_quartz_move_resize (GdkWindow *window,
+                                gint       width,
+                                gint       height)
+ {
++  /* Like a window manager, don't let applications change these */
++  if (WINDOW_IS_TOPLEVEL (window) && GDK_WINDOW_IS_MAPPED (window) &&
++      (window->state & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)))
++    return;
++
+   if (with_move && (width < 0 && height < 0))
+     window_quartz_move (window, x, y);
+   else
+@@ -2784,6 +2802,12 @@ gdk_quartz_window_maximize (GdkWindow *window)
+   impl = gdk_window_get_quartz_impl (window);
+   maximized = gdk_window_get_state (window) & GDK_WINDOW_STATE_MAXIMIZED;
+ 
++  if (!GDK_WINDOW_IS_MAPPED (window))
++    {
++      gdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_MAXIMIZED);
++      return;
++    }
++
+   if (GDK_WINDOW_IS_MAPPED (window) &&
+       impl)
+     {
+@@ -2904,6 +2928,12 @@ gdk_quartz_window_fullscreen (GdkWindow *window)
+ 
+   impl = gdk_window_get_quartz_impl (window);
+ 
++  if (!GDK_WINDOW_IS_MAPPED (window))
++    {
++      gdk_synthesize_window_state (window, 0, GDK_WINDOW_STATE_FULLSCREEN);
++      return;
++    }
++
+ #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
+   if (gdk_quartz_osx_version() >= GDK_OSX_LION &&
+       impl)
+-- 
+2.54.0 (Apple Git-157)
+

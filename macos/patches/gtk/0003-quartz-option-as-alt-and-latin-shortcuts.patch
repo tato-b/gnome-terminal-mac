@@ -1,0 +1,339 @@
+From 6873a8ad37e93748904579bbe606f9b83211cb66 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:12:50 +0400
+Subject: [PATCH] quartz: Let Option act as Alt, and find shortcuts in
+ non-Latin layouts
+
+---
+ gdk/quartz/gdkevents-quartz.c   |   2 +-
+ gdk/quartz/gdkinternal-quartz.h |   2 +
+ gdk/quartz/gdkkeys-quartz.c     | 142 +++++++++++++++++++++++++++++---
+ gdk/quartz/gdkquartzkeys.h      |   4 +
+ modules/input/imquartz.c        |   8 ++
+ 5 files changed, 147 insertions(+), 11 deletions(-)
+
+diff --git a/gdk/quartz/gdkevents-quartz.c b/gdk/quartz/gdkevents-quartz.c
+index 0c35436..02b593e 100644
+--- a/gdk/quartz/gdkevents-quartz.c
++++ b/gdk/quartz/gdkevents-quartz.c
+@@ -1200,7 +1200,7 @@ fill_key_event (GdkWindow    *window,
+   event->key.state = get_keyboard_modifiers_from_ns_event (nsevent);
+   event->key.hardware_keycode = [nsevent keyCode];
+   gdk_event_set_scancode (event, [nsevent keyCode]);
+-  event->key.group = ([nsevent modifierFlags] & GDK_QUARTZ_ALTERNATE_KEY_MASK) ? 1 : 0;
++  event->key.group = _gdk_quartz_keys_get_group (nsevent, &event->key.state);
+   event->key.keyval = GDK_KEY_VoidSymbol;
+ 
+   gdk_event_set_device (event, gdk_seat_get_keyboard (seat));
+diff --git a/gdk/quartz/gdkinternal-quartz.h b/gdk/quartz/gdkinternal-quartz.h
+index 646bef3..ac85854 100644
+--- a/gdk/quartz/gdkinternal-quartz.h
++++ b/gdk/quartz/gdkinternal-quartz.h
+@@ -115,6 +115,8 @@ void       _gdk_quartz_event_loop_release_event (NSEvent *event);
+ /* Keys */
+ GdkEventType _gdk_quartz_keys_event_type  (NSEvent   *event);
+ gboolean     _gdk_quartz_keys_is_modifier (guint      keycode);
++gint         _gdk_quartz_keys_get_group   (NSEvent   *event,
++                                           GdkModifierType *state);
+ void         _gdk_quartz_synthesize_null_key_event (GdkWindow *window);
+ 
+ /* Drag and Drop */
+diff --git a/gdk/quartz/gdkkeys-quartz.c b/gdk/quartz/gdkkeys-quartz.c
+index 701588d..8c46fdf 100644
+--- a/gdk/quartz/gdkkeys-quartz.c
++++ b/gdk/quartz/gdkkeys-quartz.c
+@@ -51,6 +51,7 @@
+ 
+ #include <Carbon/Carbon.h>
+ #include <AppKit/NSEvent.h>
++#include <IOKit/hidsystem/IOLLEvent.h>
+ #include "gdk.h"
+ #include "gdkquartzkeys.h"
+ #include "gdkkeysprivate.h"
+@@ -59,7 +60,12 @@
+ #include "gdkinternal-quartz.h"
+ 
+ #define NUM_KEYCODES 128
+-#define KEYVALS_PER_KEYCODE 4
++/* Group 0 is the current keyboard layout, group 1 the same with the Option key.
++ * Group 2 is a layout with Latin letters, if the current one doesn't have any.
++ */
++#define KEYVALS_PER_KEYCODE 6
++#define KEYVALS_PER_LAYOUT 4
++#define N_GROUPS (KEYVALS_PER_KEYCODE / 2)
+ 
+ static GdkKeymap *default_keymap = NULL;
+ 
+@@ -225,6 +231,59 @@ const static struct {
+   { 0xf326, GDK_KEY_dead_belowcomma }
+ };
+ 
++/* Adds the letters from a keyboard layout that has Latin ones, so that
++ * shortcuts like Control-C can be found if the current one doesn't.
++ */
++static void
++add_latin_group (TISInputSourceRef current)
++{
++  TISInputSourceRef latin;
++  CFDataRef data;
++  CFTypeRef id, latin_id;
++  const UCKeyboardLayout *layout;
++  int i, j;
++
++  latin = TISCopyCurrentASCIICapableKeyboardLayoutInputSource ();
++  if (latin == NULL)
++    return;
++
++  id = TISGetInputSourceProperty (current, kTISPropertyInputSourceID);
++  latin_id = TISGetInputSourceProperty (latin, kTISPropertyInputSourceID);
++  data = TISGetInputSourceProperty (latin, kTISPropertyUnicodeKeyLayoutData);
++  if (data == NULL || (id && latin_id && CFEqual (id, latin_id)))
++    {
++      CFRelease (latin);
++      return;
++    }
++
++  layout = (const UCKeyboardLayout *) CFDataGetBytePtr (data);
++  for (i = 0; i < NUM_KEYCODES; i++)
++    {
++      guint *p = keyval_array + i * KEYVALS_PER_KEYCODE;
++
++      for (j = 0; j < 2; j++)
++        {
++          UInt32 state = 0;
++          UniChar chars[4] = { 0, };
++          UniCharCount n_chars = 0;
++
++          if (UCKeyTranslate (layout, i, kUCKeyActionDisplay,
++                              j ? (shiftKey >> 8) & 0xFF : 0, LMGetKbdType (),
++                              kUCKeyTranslateNoDeadKeysMask, &state,
++                              G_N_ELEMENTS (chars), &n_chars, chars) == noErr &&
++              n_chars == 1 && chars[0] > 0x20 && chars[0] < 0x7f)
++            p[KEYVALS_PER_LAYOUT + j] = gdk_unicode_to_keyval (chars[0]);
++        }
++
++      if (p[KEYVALS_PER_LAYOUT + 1] == p[KEYVALS_PER_LAYOUT])
++        p[KEYVALS_PER_LAYOUT + 1] = 0;
++      if (p[KEYVALS_PER_LAYOUT] == p[0] && p[KEYVALS_PER_LAYOUT + 1] == p[1])
++        p[KEYVALS_PER_LAYOUT] = p[KEYVALS_PER_LAYOUT + 1] = 0;
++    }
++
++  CFRelease (latin);
++}
++
+ static void
+ update_keymap (void)
+ {
+@@ -281,7 +340,7 @@ update_keymap (void)
+ 
+           p = keyval_array + i * KEYVALS_PER_KEYCODE;
+ 
+-          for (j = 0; j < KEYVALS_PER_KEYCODE; j++)
++          for (j = 0; j < KEYVALS_PER_LAYOUT; j++)
+             {
+               UInt32 c, state = 0;
+               UInt16 key_code;
+@@ -351,12 +410,12 @@ update_keymap (void)
+         {
+           int j;
+           UInt32 modifiers[] = {0, shiftKey, optionKey, shiftKey | optionKey};
+-          UniChar chars[4];
++          UniChar chars[4] = { 0, };
+           UniCharCount nChars;
+ 
+           p = keyval_array + i * KEYVALS_PER_KEYCODE;
+ 
+-          for (j = 0; j < KEYVALS_PER_KEYCODE; j++)
++          for (j = 0; j < KEYVALS_PER_LAYOUT; j++)
+             {
+               UInt32 state = 0;
+               OSStatus err;
+@@ -437,6 +496,11 @@ update_keymap (void)
+     }
+ #endif
+ 
++#ifdef __LP64__
++  add_latin_group (new_layout);
++  CFRelease (new_layout);
++#endif
++
+   for (i = 0; i < G_N_ELEMENTS (modifier_keys); i++)
+     {
+       p = keyval_array + modifier_keys[i].keycode * KEYVALS_PER_KEYCODE;
+@@ -451,7 +515,7 @@ update_keymap (void)
+       p = keyval_array + function_keys[i].keycode * KEYVALS_PER_KEYCODE;
+ 
+       p[0] = function_keys[i].keyval;
+-      p[1] = p[2] = p[3] = 0;
++      p[1] = p[2] = p[3] = p[4] = p[5] = 0;
+     }
+ 
+   for (i = 0; i < G_N_ELEMENTS (known_numeric_keys); i++)
+@@ -522,7 +586,7 @@ gdk_quartz_keymap_get_entries_for_keyval (GdkKeymap     *keymap,
+       (*n_keys)++;
+ 
+       key.keycode = i / KEYVALS_PER_KEYCODE;
+-      key.group = (i % KEYVALS_PER_KEYCODE) >= 2;
++      key.group = (i % KEYVALS_PER_KEYCODE) / 2;
+       key.level = i % 2;
+ 
+       g_array_append_val (keys_array, key);
+@@ -546,7 +610,7 @@ gdk_quartz_keymap_get_entries_for_keycode (GdkKeymap     *keymap,
+ 
+   *n_entries = 0;
+ 
+-  if (hardware_keycode > NUM_KEYCODES)
++  if (hardware_keycode >= NUM_KEYCODES)
+     return FALSE;
+ 
+   if (keys)
+@@ -576,7 +640,7 @@ gdk_quartz_keymap_get_entries_for_keycode (GdkKeymap     *keymap,
+ 	  GdkKeymapKey key;
+ 
+ 	  key.keycode = hardware_keycode;
+-	  key.group = i >= 2;
++	  key.group = i / 2;
+ 	  key.level = i % 2;
+ 
+ 	  g_array_append_val (keys_array, key);
+@@ -598,6 +662,10 @@ static guint
+ gdk_quartz_keymap_lookup_key (GdkKeymap          *keymap,
+                               const GdkKeymapKey *key)
+ {
++  if (key->keycode >= NUM_KEYCODES || key->group < 0 || key->group >= N_GROUPS ||
++      key->level < 0 || key->level > 1)
++    return 0;
++
+   return GET_KEYVAL (key->keycode, key->group, key->level);
+ }
+ 
+@@ -613,6 +681,9 @@ translate_keysym (guint           hardware_keycode,
+ 
+   level = (state & GDK_SHIFT_MASK) ? 1 : 0;
+ 
++  if (group < 0 || group >= N_GROUPS)
++    group = 0;
++
+   if (!(GET_KEYVAL (hardware_keycode, group, 0) || GET_KEYVAL (hardware_keycode, group, 1)) &&
+       (GET_KEYVAL (hardware_keycode, 0, 0) || GET_KEYVAL (hardware_keycode, 0, 1)))
+     group = 0;
+@@ -663,7 +734,7 @@ gdk_quartz_keymap_translate_keyboard_state (GdkKeymap       *keymap,
+   if (hardware_keycode < 0 || hardware_keycode >= NUM_KEYCODES)
+     return FALSE;
+ 
+-  tmp_keyval = translate_keysym (hardware_keycode, group, state, level, effective_group);
++  tmp_keyval = translate_keysym (hardware_keycode, group, state, effective_group, level);
+ 
+   /* Check if modifiers modify the keyval */
+   if (consumed_modifiers)
+@@ -705,6 +776,10 @@ gdk_quartz_keymap_map_virtual_modifiers (GdkKeymap       *keymap,
+   return TRUE;
+ }
+ 
++static gboolean option_is_configured = FALSE;
++static gboolean left_option_is_alt = FALSE;
++static gboolean right_option_is_alt = FALSE;
++
+ static GdkModifierType
+ gdk_quartz_keymap_get_modifier_mask (GdkKeymap         *keymap,
+                                      GdkModifierIntent  intent)
+@@ -727,7 +802,7 @@ gdk_quartz_keymap_get_modifier_mask (GdkKeymap         *keymap,
+       return GDK_MOD2_MASK | GDK_CONTROL_MASK;
+ 
+     case GDK_MODIFIER_INTENT_SHIFT_GROUP:
+-      return GDK_MOD1_MASK;
++      return option_is_configured ? 0 : GDK_MOD1_MASK;
+ 
+     case GDK_MODIFIER_INTENT_DEFAULT_MOD_MASK:
+       return (GDK_SHIFT_MASK   | GDK_CONTROL_MASK | GDK_MOD1_MASK    |
+@@ -739,6 +814,53 @@ gdk_quartz_keymap_get_modifier_mask (GdkKeymap         *keymap,
+     }
+ }
+ 
++/**
++ * gdk_quartz_set_option_is_alt:
++ * @left: whether the left Option key acts as Alt
++ * @right: whether the right Option key acts as Alt
++ *
++ * On a Mac, the Option key normally types special characters. With this, it only
++ * modifies the key, like Alt does with other backends. A key that isn't Alt
++ * works like AltGr, that is, #GDK_MOD1_MASK is not set for the characters it types.
++ */
++void
++gdk_quartz_set_option_is_alt (gboolean left,
++                              gboolean right)
++{
++  option_is_configured = TRUE;
++  left_option_is_alt = left;
++  right_option_is_alt = right;
++}
++
++/* Returns the keymap group for the event, and corrects the state */
++gint
++_gdk_quartz_keys_get_group (NSEvent         *event,
++                            GdkModifierType *state)
++{
++  NSUInteger flags = [event modifierFlags];
++  gboolean left, right;
++
++  if (!(flags & GDK_QUARTZ_ALTERNATE_KEY_MASK))
++    return 0;
++
++  if (!option_is_configured)
++    return 1;
++
++  right = (flags & NX_DEVICERALTKEYMASK) != 0;
++  left = (flags & NX_DEVICELALTKEYMASK) != 0 || !right;
++  if ((left && left_option_is_alt) || (right && right_option_is_alt))
++    return 0;
++
++  if (!_gdk_quartz_keys_is_modifier ([event keyCode]))
++    {
++      guint *p = keyval_array + [event keyCode] * KEYVALS_PER_KEYCODE;
++
++      if ([event keyCode] < NUM_KEYCODES && (p[2] || p[3]))
++        *state &= ~GDK_MOD1_MASK;
++    }
++  return 1;
++}
++
+ /* What sort of key event is this? Returns one of
+  * GDK_KEY_PRESS, GDK_KEY_RELEASE, GDK_NOTHING (should be ignored)
+  */
+diff --git a/gdk/quartz/gdkquartzkeys.h b/gdk/quartz/gdkquartzkeys.h
+index f35612e..be76916 100644
+--- a/gdk/quartz/gdkquartzkeys.h
++++ b/gdk/quartz/gdkquartzkeys.h
+@@ -45,6 +45,10 @@ typedef struct _GdkQuartzKeymapClass GdkQuartzKeymapClass;
+ GDK_AVAILABLE_IN_ALL
+ GType gdk_quartz_keymap_get_type (void);
+ 
++GDK_AVAILABLE_IN_ALL
++void gdk_quartz_set_option_is_alt (gboolean left,
++                                   gboolean right);
++
+ G_END_DECLS
+ 
+ #endif /* __GDK_QUARTZ_KEYS_H__ */
+diff --git a/modules/input/imquartz.c b/modules/input/imquartz.c
+index 16760e6..c3ac95c 100644
+--- a/modules/input/imquartz.c
++++ b/modules/input/imquartz.c
+@@ -242,6 +242,14 @@ quartz_filter_keypress (GtkIMContext *context,
+   if (event->hardware_keycode == 53) /* Escape */
+     return FALSE;
+ 
++  /* Shortcuts are not text input. The system would otherwise swallow some
++   * of them, like Control-Q, or turn Option into special characters.
++   */
++  if ((event->state & (GDK_CONTROL_MASK | GDK_MOD2_MASK) ||
++       ((event->state & GDK_MOD1_MASK) && event->group == 0)) &&
++      !(qc->preedit_str && qc->preedit_str[0]))
++    return FALSE;
++
+   NSEventType etype = [nsevent type];
+   if (etype == NS_EVENT_KEY_DOWN)
+     {
+-- 
+2.54.0 (Apple Git-157)
+
