@@ -15,7 +15,8 @@
  * Another window behind the tested one makes sure that no click gets lost, and
  * the pointer and the focus go back in the end.
  *
- * Exit status: 2 without the permission for this, 3 if somebody uses the mouse.
+ * Exit status: 2 without the permission for this, 3 if somebody uses the mouse
+ * or the keyboard. It only starts if nobody did for a while.
  */
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
@@ -25,6 +26,9 @@ static pid_t pid;
 static CGPoint expected, start;
 static NSWindow *backdrop;
 static NSRunningApplication *previous;
+
+/* How long nobody has touched anything before the pointer is taken, in seconds */
+#define IDLE 20
 
 static NSDictionary *
 info (CGWindowID n)
@@ -78,6 +82,13 @@ pump (double t)
   [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:t]];
 }
 
+/* When this program made its last event, also in earlier runs */
+static NSString *
+stamp_path (void)
+{
+  return [NSProcessInfo.processInfo.arguments[0] stringByAppendingString:@".stamp"];
+}
+
 static void
 post (CGEventType type, CGPoint p, double t)
 {
@@ -107,7 +118,36 @@ post (CGEventType type, CGPoint p, double t)
   CFRelease (e);
   CFRelease (source);
   expected = p;
+  [@(NSDate.date.timeIntervalSince1970).stringValue writeToFile:stamp_path () atomically:NO encoding:NSUTF8StringEncoding error:NULL];
   pump (t);
+}
+
+/* Stops if there was input in the last seconds that is not from here */
+static void
+check_idle (double limit)
+{
+  double idle = CGEventSourceSecondsSinceLastEventType (kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+  double last = NSDate.date.timeIntervalSince1970 - idle;
+  double ours = [NSString stringWithContentsOfFile:stamp_path () encoding:NSUTF8StringEncoding error:NULL].doubleValue;
+
+  if (idle < limit && last > ours + 0.3)
+    {
+      printf ("somebody uses the mouse or the keyboard\n");
+      finish (3);
+    }
+}
+
+static CGWindowID
+window_at (CGPoint p)
+{
+  return [NSWindow windowNumberAtPoint:NSMakePoint (p.x, NSScreen.screens[0].frame.size.height - p.y)
+           belowWindowWithWindowNumber:0];
+}
+
+static bool
+is_ours (CGWindowID n)
+{
+  return n && [info (n)[@"kCGWindowOwnerPID"] intValue] == pid;
 }
 
 static NSString *
@@ -214,12 +254,19 @@ drag (NSString *command)
 
   post (kCGEventMouseMoved, CGPointMake (p.x + 1, p.y), 0.04);
   post (kCGEventMouseMoved, p, 0.2);
-  CGWindowID under = [NSWindow windowNumberAtPoint:NSMakePoint (p.x, height - p.y) belowWindowWithWindowNumber:0];
-  bool ours = [info (under)[@"kCGWindowOwnerPID"] intValue] == pid;
+  CGWindowID under = window_at (p);
+  bool ours = is_ours (under);
   NSString *cursor = cursor_name ();
 
   if ((dx || dy) && ours)
     {
+      /* Never on something else, whatever happened since */
+      check_idle (IDLE);
+      if (!is_ours (window_at (p)))
+        {
+          printf ("another window is in the way\n");
+          finish (3);
+        }
       post (kCGEventLeftMouseDown, p, 0.06);
       for (int i = 1; i <= steps; i++)
         {
@@ -248,6 +295,7 @@ main (int argc, char **argv)
     if (!CGPreflightPostEventAccess () || !AXIsProcessTrusted ())
       return 2;
 
+    check_idle (IDLE);
     CGEventRef e = CGEventCreate (NULL);
     start = CGEventGetLocation (e);
     CFRelease (e);

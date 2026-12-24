@@ -370,7 +370,7 @@ def pointer(n, *commands):
         raise Skipped('without the pointer')
     r = subprocess.run([f'{T}/pointer', str(n), *commands], capture_output=True, text=True)
     if r.returncode in (2, 3):
-        raise Skipped('no permission to move the pointer' if r.returncode == 2 else 'the mouse is in use')
+        raise Skipped('no permission to move the pointer' if r.returncode == 2 else r.stdout.splitlines()[-1])
     check(r.returncode == 0, f'pointer {commands}: {r.stdout}')
     res = []
     for line in r.stdout.splitlines():
