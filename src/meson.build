@@ -165,10 +165,40 @@ util_sources = files(
   'terminal-util.hh',
 )
 
+if host_machine.system() == 'darwin'
+  client_util_sources += files(
+    'terminal-macos-paths.hh',
+    'terminal-macos.hh',
+    'terminal-macos.mm',
+  )
+endif
+
 # Flags
 
 common_cxxflags = version_cxxflags + [
   '-DTERMINAL_COMPILATION',
+  '-DVTE_DISABLE_DEPRECATION_WARNINGS',
+]
+
+if host_machine.system() == 'darwin'
+
+  # The app can be anywhere, so these are only known at run time
+  foreach dir: ['BINDIR', 'DATADIR', 'LIBEXECDIR', 'LOCALEDIR', 'PKGLIBDIR']
+    common_cxxflags += '-DTERM_@0@=terminal_macos_get_@1@()'.format(dir, dir.to_lower())
+  endforeach
+
+  common_cxxflags += [
+    '-DTERM_STATIC_BINDIR="@0@"'.format(gt_prefix / gt_bindir),
+    '-DTERM_STATIC_DATADIR="@0@"'.format(gt_prefix / gt_datadir),
+    '-DTERM_STATIC_LIBEXECDIR="@0@"'.format(gt_prefix / gt_libexecdir),
+    '-DTERM_STATIC_LOCALEDIR="@0@"'.format(gt_prefix / gt_localedir),
+    '-DTERM_STATIC_PKGLIBDIR="@0@"'.format(gt_prefix / gt_pkglibdir),
+    '-include', meson.current_source_dir() / 'terminal-macos-paths.hh',
+  ]
+
+else
+
+common_cxxflags += [
   '-DTERM_PREFIX="@0@"'.format(gt_prefix),
   '-DTERM_BINDIR="@0@"'.format(gt_prefix / gt_bindir),
   '-DTERM_DATADIR="@0@"'.format(gt_prefix / gt_datadir),
@@ -176,8 +206,9 @@ common_cxxflags = version_cxxflags + [
   '-DTERM_LOCALEDIR="@0@"'.format(gt_prefix / gt_localedir),
   '-DTERM_PKGDATADIR="@0@"'.format(gt_prefix / gt_pkgdatadir),
   '-DTERM_PKGLIBDIR="@0@"'.format(gt_prefix / gt_pkglibdir),
-  '-DVTE_DISABLE_DEPRECATION_WARNINGS',
 ]
+
+endif
 
 # Server
 
@@ -263,6 +294,7 @@ server_deps = [
   gio_unix_dep,
   glib_dep,
   gtk_dep,
+  macos_dep,
   libdl_dep,
   libhandy_dep,
   pcre2_dep,
@@ -276,6 +308,7 @@ server_deps = [
 server = executable(
   gt_name + '-server',
   cpp_args: server_cxxflags,
+  objcpp_args: server_cxxflags,
   dependencies: server_deps,
   include_directories: server_incs,
   install: true,
@@ -352,6 +385,7 @@ prefs_main_deps = server_deps
 prefs_main = executable(
   gt_name + '-preferences',
   cpp_args: prefs_main_cxxflags,
+  objcpp_args: prefs_main_cxxflags,
   include_directories: prefs_main_incs,
   dependencies: prefs_main_deps,
   install: true,
@@ -387,6 +421,7 @@ client_deps = [
   gio_unix_dep,
   glib_dep,
   gtk_dep,
+  macos_dep,
   x11_dep,
   uuid_dep,
   vte_dep,
@@ -395,6 +430,7 @@ client_deps = [
 client = executable(
   gt_name,
   cpp_args: client_cxxflags,
+  objcpp_args: client_cxxflags,
   include_directories: client_incs,
   dependencies: client_deps,
   install: true,
@@ -515,6 +551,8 @@ endforeach
 
 # Non-unit tests
 
+if host_machine.system() != 'darwin' # it tests XDG-Terminal-Exec
+
 test_default_sources = debug_sources + default_sources + misc_sources
 
 test_default = executable(
@@ -529,3 +567,5 @@ test_default = executable(
   sources: test_default_sources,
   install: false,
 )
+
+endif

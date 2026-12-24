@@ -258,13 +258,51 @@ binding_name (guint            keyval,
   return g_strdup ("disabled");
 }
 
+#ifdef __APPLE__
+
+/* The usual macOS shortcuts work in addition to the configurable ones. They
+ * cannot get in the way, since the terminal has no use for the Command key.
+ * Command+Comma, Command+H and Command+Q are set up by GTK.
+ */
+static struct {
+  char const* settings_key;
+  char const* accel;
+} const native_accels[] = {
+  { KEY_COPY,         "<Primary>c"           },
+  { KEY_PASTE,        "<Primary>v"           },
+  { KEY_SELECT_ALL,   "<Primary>a"           },
+  { KEY_NEW_TAB,      "<Primary>t"           },
+  { KEY_NEW_WINDOW,   "<Primary>n"           },
+  { KEY_CLOSE_WINDOW, "<Primary>w"           },
+  { KEY_FIND,         "<Primary>f"           },
+  { KEY_FIND_NEXT,    "<Primary>g"           },
+  { KEY_FIND_PREV,    "<Primary><Shift>g"    },
+  { KEY_ZOOM_IN,      "<Primary>equal"       },
+  { KEY_ZOOM_OUT,     "<Primary>minus"       },
+  { KEY_ZOOM_NORMAL,  "<Primary>0"           },
+  { KEY_FULL_SCREEN,  "<Primary><Control>f"  },
+};
+
+static char const*
+get_native_accel (char const* settings_key)
+{
+  for (auto const& entry : native_accels) {
+    if (g_str_equal (entry.settings_key, settings_key))
+      return entry.accel;
+  }
+
+  return nullptr;
+}
+
+#endif /* __APPLE__ */
+
 static void
 key_changed_cb (GSettings *settings,
                 const char *settings_key,
                 gpointer user_data)
 {
   GtkApplication *application = (GtkApplication*)user_data;
-  const gchar *accels[2] = { nullptr, nullptr };
+  const gchar *accels[3] = { nullptr, nullptr, nullptr };
 
   _terminal_debug_print (TERMINAL_DEBUG_ACCELS,
                          "key %s changed\n",
@@ -302,6 +340,10 @@ key_changed_cb (GSettings *settings,
   } else {
     accels[0] = value;
   }
+
+#ifdef __APPLE__
+  accels[accels[0] ? 1 : 0] = get_native_accel (settings_key);
+#endif
 
   gtk_application_set_accels_for_action (application,
                                          detailed,

@@ -25,6 +25,28 @@
 #include "terminal-defines.hh"
 #include "terminal-libgsystem.hh"
 
+#if defined(__APPLE__) && !defined(TERMINAL_DEFAULT_MAIN)
+
+/* There is no XDG-Terminal-Exec on macOS. Being the default terminal
+ * there means being what opens scripts and programs in Finder.
+ */
+
+#include "terminal-macos.hh"
+
+gboolean
+terminal_is_default(void)
+{
+  return terminal_macos_is_default();
+}
+
+gboolean
+terminal_make_default(void)
+{
+  return terminal_macos_make_default();
+}
+
+#else /* !__APPLE__ */
+
 #define XTE_CONFIG_DIRNAME  "xdg-terminals"
 #define XTE_CONFIG_FILENAME "xdg-terminals.list"
 
@@ -558,3 +580,5 @@ main(int argc,
 }
 
 #endif // TERMINAL_DEFAULT_MAIN
+
+#endif /* __APPLE__ */

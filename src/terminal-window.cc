@@ -44,6 +44,9 @@
 #include "terminal-util.hh"
 #include "terminal-window.hh"
 #include "terminal-libgsystem.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 struct _TerminalWindowPrivate
 {
@@ -2316,6 +2319,9 @@ terminal_window_init (TerminalWindow *window)
   g_object_get (gtk_widget_get_settings (GTK_WIDGET (window)),
                 "gtk-shell-shows-menubar", &shell_shows_menubar,
                 nullptr);
+#ifdef __APPLE__
+  shell_shows_menubar = FALSE; /* see terminal_app_startup() */
+#endif
   if (shell_shows_menubar) {
     g_simple_action_set_enabled (lookup_action (window, "menubar-visible"), FALSE);
   } else {

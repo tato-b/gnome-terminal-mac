@@ -40,6 +40,16 @@
 #include "terminal-settings-utils.hh"
 #include "terminal-defines.hh"
 #include "terminal-libgsystem.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
+
+/* The flag to use the locale's own digits is only known to glibc's printf() */
+#ifdef __GLIBC__
+#define LOCALIZED_DIGITS "I"
+#else
+#define LOCALIZED_DIGITS
+#endif
 
 #include <handy.h>
 
@@ -138,6 +148,13 @@ struct _TerminalApp
   GMenuModel *menubar;
   GMenu *menubar_new_terminal_section;
   GMenu *menubar_set_profile_section;
+
+#ifdef __APPLE__
+  /* The menubar at the top of the screen, in addition to the one in the window */
+  GMenuModel *native_menubar;
+  GMenu *native_menubar_new_terminal_section;
+  GMenu *native_menubar_set_profile_section;
+#endif
 
   GMenuModel *profilemenu;
   GMenuModel *headermenu;
@@ -249,7 +266,7 @@ terminal_app_init_debug (void)
 
 /* Helper functions */
 
-static gboolean
+G_GNUC_UNUSED static gboolean
 strv_contains_gnome (char **strv)
 {
   if (strv == nullptr)
@@ -281,8 +298,13 @@ terminal_app_should_use_headerbar (TerminalApp *app)
   if (set)
     return use;
 
+#ifdef __APPLE__
+  /* Look the same as in GNOME */
+  return TRUE;
+#else
   gs_strfreev auto desktops = terminal_util_get_desktops();
   return strv_contains_gnome(desktops);
+#endif
 }
 
 static gboolean
@@ -394,6 +416,15 @@ terminal_app_theme_variant_changed_cb (GSettings   *settings,
   auto const theme = TerminalThemeVariant(g_settings_get_enum(settings, key));
 
   auto const app = terminal_app_get();
+#ifdef __APPLE__
+  auto const dark = theme == TERMINAL_THEME_VARIANT_DARK ||
+    (theme == TERMINAL_THEME_VARIANT_SYSTEM && terminal_macos_get_system_is_dark());
+  hdy_style_manager_set_color_scheme(app->style_manager,
+                                     dark ? HDY_COLOR_SCHEME_FORCE_DARK : HDY_COLOR_SCHEME_FORCE_LIGHT);
+  terminal_macos_set_dark(dark);
+  return;
+#endif
+
   if (hdy_style_manager_get_system_supports_color_schemes(app->style_manager)) {
     switch (theme) {
     case TERMINAL_THEME_VARIANT_SYSTEM:
@@ -418,6 +449,17 @@ terminal_app_theme_variant_changed_cb (GSettings   *settings,
                    nullptr);
   }
 }
+
+#ifdef __APPLE__
+static void
+system_appearance_changed_cb (void *user_data)
+{
+  auto const app = TERMINAL_APP (user_data);
+  terminal_app_theme_variant_changed_cb (app->global_settings,
+                                         TERMINAL_SETTING_THEME_VARIANT_KEY,
+                                         gtk_settings_get_default ());
+}
+#endif
 
 /* Submenus for New Terminal per profile, and to change profiles */
 
@@ -509,7 +551,7 @@ menu_append_numbered (GMenu *menu,
   str = g_string_sized_new (strlen (label) + 4 + 1 + 8);
 
   if (num < 10)
-    g_string_append_printf (str, "_%Id. ", num);
+    g_string_append_printf (str, "_%" LOCALIZED_DIGITS "d. ", num);
   else if (num < 36)
     g_string_append_printf (str, "_%c. ",  (char)('A' + num - 10));
 
@@ -637,6 +679,19 @@ terminal_app_update_profile_menus (TerminalApp *app)
     }
   }
 
+#ifdef __APPLE__
+  if (app->native_menubar != nullptr) {
+    g_menu_remove_all (G_MENU (app->native_menubar_new_terminal_section));
+    fill_new_terminal_section (app, app->native_menubar_new_terminal_section, profiles, n_profiles);
+
+    g_menu_remove_all (G_MENU (app->native_menubar_set_profile_section));
+    if (app->set_profile_menu != nullptr) {
+      g_menu_append_submenu (app->native_menubar_set_profile_section, _("Change _Profile"),
+                             G_MENU_MODEL (app->set_profile_menu));
+    }
+  }
+#endif
+
   if (app->profilemenu != nullptr) {
     g_menu_remove_all (G_MENU (app->profilemenu));
     fill_header_new_terminal_menu (app->profilemenu, profiles, n_profiles);
@@ -676,6 +731,20 @@ terminal_app_create_menubar (TerminalApp *app,
 
   return app->menubar;
 }
+
+#ifdef __APPLE__
+static void
+terminal_app_create_native_menubar (TerminalApp *app)
+{
+  terminal_util_load_objects_resource ("/org/gnome/terminal/ui/menubar-without-mnemonics.ui",
+                                       "menubar", &app->native_menubar,
+                                       "new-terminal-section", &app->native_menubar_new_terminal_section,
+                                       "set-profile-section", &app->native_menubar_set_profile_section,
+                                       nullptr);
+  terminal_app_update_profile_menus (app);
+  gtk_application_set_menubar (GTK_APPLICATION (app), app->native_menubar);
+}
+#endif
 
 static void
 terminal_app_create_headermenu (TerminalApp *app)
@@ -864,12 +933,32 @@ app_menu_quit_cb (GSimpleAction *action,
   GtkApplication *application = (GtkApplication*)user_data;
   GtkWindow *window;
 
+#ifdef __APPLE__
+  /* This is "Quit" in the application menu, which means all windows there */
+  terminal_app_quit_all ();
+  return;
+#endif
+
   window = gtk_application_get_active_window (application);
   if (TERMINAL_IS_WINDOW (window))
     terminal_window_request_close (TERMINAL_WINDOW (window));
   else /* a dialogue */
     gtk_widget_destroy (GTK_WIDGET (window));
 }
+
+#ifdef __APPLE__
+void
+terminal_app_quit_all (void)
+{
+  /* Windows with running processes ask for confirmation, and may stay open */
+  gs_free_list auto windows =
+    g_list_copy (gtk_application_get_windows (GTK_APPLICATION (terminal_app_get ())));
+  for (auto l = windows; l != nullptr; l = l->next) {
+    if (TERMINAL_IS_WINDOW (l->data))
+      terminal_window_request_close (TERMINAL_WINDOW (l->data));
+  }
+}
+#endif /* __APPLE__ */
 
 #endif /* TERMINAL_SERVER */
 
@@ -922,6 +1011,12 @@ terminal_app_startup (GApplication *application)
   g_object_get (gtk_settings_get_default (),
                 "gtk-shell-shows-menubar", &shell_shows_menubar,
                 nullptr);
+
+#ifdef __APPLE__
+  /* That is true, but keep the menubar in the window available as well */
+  terminal_app_create_native_menubar (app);
+  shell_shows_menubar = FALSE;
+#endif
 
   /* Create menubar */
   terminal_app_create_menubar (app, shell_shows_menubar);
@@ -1050,6 +1145,9 @@ terminal_app_constructed(GObject *object)
                    "notify::system-supports-color-schemes",
                    G_CALLBACK(terminal_app_theme_variant_changed_cb),
                    gtk_settings);
+#ifdef __APPLE__
+  terminal_macos_watch_appearance (system_appearance_changed_cb, app);
+#endif
 
 #ifdef TERMINAL_SERVER
 
@@ -1109,6 +1207,11 @@ terminal_app_finalize (GObject *object)
   g_clear_object (&app->menubar);
   g_clear_object (&app->menubar_new_terminal_section);
   g_clear_object (&app->menubar_set_profile_section);
+#ifdef __APPLE__
+  g_clear_object (&app->native_menubar);
+  g_clear_object (&app->native_menubar_new_terminal_section);
+  g_clear_object (&app->native_menubar_set_profile_section);
+#endif
   g_clear_object (&app->profilemenu);
   g_clear_object (&app->headermenu);
   g_clear_object (&app->headermenu_set_profile_section);

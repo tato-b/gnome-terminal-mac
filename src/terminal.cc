@@ -43,6 +43,9 @@
 #include "terminal-defines.hh"
 #include "terminal-client-utils.hh"
 #include "terminal-libgsystem.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 GS_DEFINE_CLEANUP_FUNCTION0(TerminalOptions*, gs_local_options_free, terminal_options_free)
 #define gs_free_options __attribute__ ((cleanup(gs_local_options_free)))
@@ -578,6 +581,10 @@ main (int argc, char **argv)
 {
   int exit_code = EXIT_FAILURE;
 
+#ifdef __APPLE__
+  terminal_macos_early_init ();
+#endif
+
   g_log_set_writer_func (terminal_log_writer, nullptr, nullptr);
 
   g_set_prgname ("gnome-terminal");
@@ -596,6 +603,14 @@ main (int argc, char **argv)
   }
 
   g_set_application_name (_("Terminal"));
+
+#ifdef __APPLE__
+  /* This is what D-Bus activation does on other systems */
+  if (!terminal_macos_ensure_server (options->server_app_id, &error)) {
+    terminal_printerr ("%s\n", error->message);
+    return exit_code;
+  }
+#endif
 
   gs_unref_object TerminalFactory *factory = nullptr;
   gs_free char *service_name = nullptr;
@@ -618,6 +633,10 @@ main (int argc, char **argv)
   TerminalReceiver *receiver = nullptr;
   if (!handle_options (options, factory, service_name, parent_screen_object_path, &receiver))
     return exit_code;
+
+#ifdef __APPLE__
+  terminal_macos_activate_server ();
+#endif
 
   if (receiver != nullptr) {
     exit_code = run_receiver (factory, receiver);

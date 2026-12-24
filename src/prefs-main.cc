@@ -30,6 +30,9 @@
 #include "terminal-libgsystem.hh"
 #include "terminal-settings-bridge-backend.hh"
 #include "terminal-settings-bridge-generated.h"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 // Reduce the default timeout to something that should still always work,
 // but not hang the process for long periods of time if something does
@@ -112,6 +115,10 @@ int
 main(int argc,
      char* argv[])
 {
+#ifdef __APPLE__
+  terminal_macos_early_init();
+#endif
+
   // Sanitise environment
   g_unsetenv("CHARSET");
   g_unsetenv("DBUS_STARTER_BUS_TYPE");

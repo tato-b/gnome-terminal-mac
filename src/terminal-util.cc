@@ -48,6 +48,16 @@
 #include "terminal-util.hh"
 #include "terminal-version.hh"
 #include "terminal-libgsystem.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
+
+/* The flag to use the locale's own digits is only known to glibc's printf() */
+#ifdef __GLIBC__
+#define LOCALIZED_DIGITS "I"
+#else
+#define LOCALIZED_DIGITS
+#endif
 
 static void
 response_cb(GtkWidget* widget,
@@ -138,19 +148,25 @@ open_url (GtkWindow *parent,
           guint32 user_time,
           GError **error)
 {
-  GdkScreen *screen;
   gs_free char *uri_fixed;
 
+#ifndef __APPLE__
+  GdkScreen *screen;
   if (parent)
     screen = gtk_widget_get_screen (GTK_WIDGET (parent));
   else
     screen = gdk_screen_get_default ();
+#endif
 
   uri_fixed = terminal_util_uri_fixup (uri, error);
   if (uri_fixed == nullptr)
     return FALSE;
 
+#ifdef __APPLE__
+  return terminal_macos_open_uri (uri_fixed, error);
+#else
   return gtk_show_uri (screen, uri_fixed, user_time, error);
+#endif
 }
 
 void
@@ -158,7 +174,14 @@ terminal_util_show_help (GtkWindow *transient_parent,
                          const char *topic)
 {
   gs_free_error GError *error = nullptr;
-  gs_free char *uri;
+  gs_free char *uri = nullptr;
+
+#ifdef __APPLE__
+  if (!terminal_macos_show_help (topic, &error))
+    terminal_util_show_error_dialog (transient_parent, nullptr, error,
+                                     _("There was an error displaying help"));
+  return;
+#endif
 
   if (topic) {
     uri = g_strdup_printf ("help:gnome-terminal/%s", topic);
@@ -316,6 +339,41 @@ terminal_util_set_atk_name_description (GtkWidget  *widget,
     atk_object_set_name (obj, name);
 }
 
+#if defined(__APPLE__) && defined(TERMINAL_SERVER)
+
+/* Yelp shows man: and info: links in GNOME. On macOS nothing
+ * does, so open the page in a new tab instead.
+ */
+static gboolean
+open_man_page (const char *url)
+{
+  gs_unref_regex GRegex *regex =
+    g_regex_new ("^(man|info):/*([[:alnum:]_][-[:alnum:]_.:+]*)(?:\\(([[:alnum:]]+)\\))?$",
+                 G_REGEX_CASELESS, GRegexMatchFlags(0), nullptr);
+  gs_free_match_info GMatchInfo *match = nullptr;
+  if (!g_regex_match (regex, url, GRegexMatchFlags(0), &match))
+    return FALSE;
+
+  gs_free char *program = g_match_info_fetch (match, 1);
+  gs_free char *page = g_match_info_fetch (match, 2);
+  gs_free char *section = g_match_info_fetch (match, 3);
+
+  /* There is no info program in recent versions of macOS */
+  gs_free char *info = g_ascii_strcasecmp (program, "info") == 0 ? g_find_program_in_path ("info") : nullptr;
+  char const *argv[4];
+  auto argc = 0;
+  argv[argc++] = info ? info : "/usr/bin/man";
+  if (!info && section && section[0])
+    argv[argc++] = section;
+  argv[argc++] = page;
+  argv[argc++] = nullptr;
+
+  terminal_macos_new_terminal (nullptr, argv, TRUE);
+  return TRUE;
+}
+
+#endif /* __APPLE__ && TERMINAL_SERVER */
+
 void
 terminal_util_open_url (GtkWidget *parent,
                         const char *orig_url,
@@ -326,6 +384,11 @@ terminal_util_open_url (GtkWidget *parent,
   gs_free char *uri = nullptr;
 
   g_return_if_fail (orig_url != nullptr);
+
+#if defined(__APPLE__) && defined(TERMINAL_SERVER)
+  if (flavor == FLAVOR_AS_IS && open_man_page (orig_url))
+    return;
+#endif
 
   switch (flavor)
     {
@@ -710,6 +773,14 @@ terminal_util_add_proxy_env (GHashTable *env_table)
   auto const app = terminal_app_get();
   auto const proxy_settings = terminal_app_get_proxy_settings(app);
   auto const mode = GDesktopProxyMode(g_settings_get_enum (proxy_settings, "mode"));
+
+#if defined(__APPLE__) && defined(TERMINAL_SERVER)
+  if (mode == G_DESKTOP_PROXY_MODE_NONE)
+    {
+      terminal_macos_add_proxy_env (set_proxy_env, env_table);
+      return;
+    }
+#endif
 
   if (mode == G_DESKTOP_PROXY_MODE_MANUAL)
     {
@@ -1633,7 +1704,7 @@ terminal_util_menu_append_numbered (GMenu *menu,
   str = g_string_sized_new (strlen (label) + 4 + 1 + 8);
 
   if (num < 10)
-    g_string_append_printf (str, "_%Id. ", num);
+    g_string_append_printf (str, "_%" LOCALIZED_DIGITS "d. ", num);
   else if (num < 36)
     g_string_append_printf (str, "_%c. ",  (char)('A' + num - 10));
 

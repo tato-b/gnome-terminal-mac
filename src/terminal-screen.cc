@@ -63,6 +63,9 @@
 #include "terminal-libgsystem.hh"
 
 #include "eggshell.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 #define URL_MATCH_CURSOR_NAME "pointer"
 
@@ -392,6 +395,10 @@ cwd_of_pid (int pid)
 
   if (pid == -1)
     return nullptr;
+
+#ifdef __APPLE__
+  return terminal_macos_dup_process_cwd (pid);
+#endif
 
   /* Try to get the working directory using various OS-specific mechanisms */
   for (i = 0; i < G_N_ELEMENTS (patterns); ++i)
@@ -1891,7 +1898,11 @@ terminal_screen_get_child_environment (TerminalScreen *screen,
   if (initial_envv)
     env = initial_envv;
   else {
+#ifdef __APPLE__
+    env = current_environ = terminal_macos_dup_child_environ ();
+#else
     env = current_environ = g_get_environ ();
+#endif
     /* Remove this variable which we set in server.c:main() */
     env = g_environ_unsetenv (env, "G_ENABLE_DIAGNOSTIC");
   }
@@ -2705,7 +2716,7 @@ terminal_screen_has_foreground_process (TerminalScreen *screen,
   int fd;
 #if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
   int mib[4];
-#else
+#elif !defined(__APPLE__)
   char filename[64];
 #endif
   char *data;
@@ -2752,6 +2763,11 @@ terminal_screen_has_foreground_process (TerminalScreen *screen,
   if (sysctl (mib, G_N_ELEMENTS (mib), data_buf, &len, nullptr, 0) == -1)
       return TRUE;
   data = ((char**)data_buf)[0];
+#elif defined(__APPLE__)
+  data_buf = terminal_macos_dup_process_args (fgpid, &len);
+  if (data_buf == nullptr)
+    return TRUE;
+  data = data_buf;
 #else
   g_snprintf (filename, sizeof (filename), "/proc/%d/cmdline", fgpid);
   if (!g_file_get_contents (filename, &data_buf, &len, nullptr))

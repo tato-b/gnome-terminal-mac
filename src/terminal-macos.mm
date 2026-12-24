@@ -1,0 +1,1309 @@
+/*
+ * Copyright © 2026 tato-b
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "config.h"
+
+#import <Cocoa/Cocoa.h>
+#import <SystemConfiguration/SystemConfiguration.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+#include <crt_externs.h>
+#include <langinfo.h>
+#include <xlocale.h>
+#include <libproc.h>
+#include <initializer_list>
+#include <locale.h>
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <glib/gi18n.h>
+#include <glib/gstdio.h>
+
+#ifndef TERMINAL_CLIENT
+#include <gtk/gtk.h>
+#endif
+
+#include "terminal-macos.hh"
+#include "terminal-defines.hh"
+#include "terminal-libgsystem.hh"
+#include "terminal-client-utils.hh"
+
+#define ENV_RUNTIME_DIR "GNOME_TERMINAL_MACOS_RUNTIME_DIR"
+#define BUNDLE_ID "io.github.tato-b.GnomeTerminal"
+#define DBUS_NAME "org.freedesktop.DBus"
+#define DBUS_PATH "/org/freedesktop/DBus"
+
+/* How long to wait for the app to come up */
+#define LAUNCH_TIMEOUT_US (20 * G_USEC_PER_SEC)
+
+static char** child_environ;
+static char* bundle_path; /* …/GNOME Terminal.app, or nullptr if not in an app */
+
+static char* bin_dir;
+static char* data_dir;
+static char* libexec_dir;
+static char* locale_dir;
+static char* pkglib_dir;
+
+char const* terminal_macos_get_bindir(void) { return bin_dir; }
+char const* terminal_macos_get_datadir(void) { return data_dir; }
+char const* terminal_macos_get_libexecdir(void) { return libexec_dir; }
+char const* terminal_macos_get_localedir(void) { return locale_dir; }
+char const* terminal_macos_get_pkglibdir(void) { return pkglib_dir; }
+
+/* Directories */
+
+static char*
+dup_exe_path(void)
+{
+  char buf[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(getpid(), buf, sizeof(buf)) > 0)
+    return realpath(buf, nullptr);
+
+  uint32_t size = sizeof(buf);
+  if (_NSGetExecutablePath(buf, &size) == 0)
+    return realpath(buf, nullptr);
+
+  return nullptr;
+}
+
+/* The preferences are an app inside the app, so look for the outermost one */
+static char*
+find_bundle(char const* exe)
+{
+  char* found = nullptr;
+  gs_free char* dir = g_path_get_dirname(exe);
+  while (!g_str_equal(dir, "/") && !g_str_equal(dir, ".")) {
+    if (g_str_has_suffix(dir, ".app")) {
+      gs_free char* probe = g_build_filename(dir, "Contents", "Resources", "share", "gnome-terminal", nullptr);
+      if (g_file_test(probe, G_FILE_TEST_IS_DIR)) {
+        g_free(found);
+        found = g_strdup(dir);
+      }
+    }
+
+    char* parent = g_path_get_dirname(dir);
+    g_free(dir);
+    dir = parent;
+  }
+
+  return found;
+}
+
+static void
+init_directories(void)
+{
+  char* exe = dup_exe_path();
+  if (exe)
+    bundle_path = find_bundle(exe);
+  free(exe);
+
+  if (bundle_path) {
+    bin_dir = g_build_filename(bundle_path, "Contents", "MacOS", nullptr);
+    data_dir = g_build_filename(bundle_path, "Contents", "Resources", "share", nullptr);
+    libexec_dir = g_build_filename(bundle_path, "Contents", "Helpers",
+                                   "GNOME Terminal Preferences.app", "Contents", "MacOS", nullptr);
+    locale_dir = g_build_filename(data_dir, "locale", nullptr);
+    pkglib_dir = g_build_filename(data_dir, "gnome-terminal", nullptr);
+  } else {
+    /* Installed with "meson install" */
+    bin_dir = g_strdup(TERM_STATIC_BINDIR);
+    data_dir = g_strdup(TERM_STATIC_DATADIR);
+    libexec_dir = g_strdup(TERM_STATIC_LIBEXECDIR);
+    locale_dir = g_strdup(TERM_STATIC_LOCALEDIR);
+    pkglib_dir = g_strdup(TERM_STATIC_PKGLIBDIR);
+  }
+}
+
+/* Environment */
+
+static bool
+locale_is_utf8(char const* locale)
+{
+  auto const loc = newlocale(LC_CTYPE_MASK, locale, nullptr);
+  if (!loc)
+    return false;
+
+  auto const codeset = nl_langinfo_l(CODESET, loc);
+  auto const utf8 = codeset && g_ascii_strcasecmp(codeset, "UTF-8") == 0;
+  freelocale(loc);
+  return utf8;
+}
+
+/* Apps started from the Dock or Finder get no locale at all in the environment,
+ * so derive it from the system settings, like Terminal.app does.
+ */
+static char*
+dup_system_locale(void)
+{
+  @autoreleasepool {
+    NSString* language = NSLocale.preferredLanguages.firstObject ?: @"en-US";
+    NSLocale* locale = [NSLocale localeWithLocaleIdentifier:language];
+    NSString* lang = locale.languageCode ?: @"en";
+    NSString* region = locale.countryCode;
+    NSString* system_region = NSLocale.currentLocale.countryCode;
+
+    for (NSString* r in @[region ?: @"", system_region ?: @""]) {
+      if (r.length == 0)
+        continue;
+
+      gs_free char* candidate = g_strdup_printf("%s_%s.UTF-8", lang.UTF8String, r.UTF8String);
+      if (locale_is_utf8(candidate))
+        return reinterpret_cast<char*>(g_steal_pointer(&candidate));
+    }
+  }
+
+  return g_strdup("en_US.UTF-8");
+}
+
+static void
+init_locale(void)
+{
+  char const* locale = nullptr;
+  for (auto name : {"LC_ALL", "LC_CTYPE", "LANG"}) {
+    locale = g_getenv(name);
+    if (locale && locale[0])
+      break;
+    locale = nullptr;
+  }
+
+  if (locale && locale_is_utf8(locale))
+    return;
+
+  gs_free char* system = dup_system_locale();
+  if (!locale) {
+    /* Not set at all: programs in the terminal need this as well */
+    g_setenv("LANG", system, true);
+    child_environ = g_environ_setenv(child_environ, "LANG", system, true);
+  } else {
+    /* Set, but to something we cannot work with. Only change it for this process. */
+    g_unsetenv("LC_ALL");
+    g_setenv("LC_CTYPE", system, true);
+  }
+}
+
+static void
+prepend_path(char const* variable,
+             char const* dir,
+             char const* fallback)
+{
+  auto const old = g_getenv(variable);
+  gs_free char* value = g_strjoin(":", dir, old && old[0] ? old : fallback, nullptr);
+  g_setenv(variable, value, true);
+}
+
+static char const* get_runtime_dir(void);
+
+static char*
+dup_bus_path(void)
+{
+  return g_build_filename(get_runtime_dir(), "bus", nullptr);
+}
+
+void
+terminal_macos_early_init(void)
+{
+  child_environ = g_get_environ();
+  /* Only for the tests */
+  child_environ = g_environ_unsetenv(child_environ, ENV_RUNTIME_DIR);
+
+  init_directories();
+  init_locale();
+
+  if (bundle_path) {
+    prepend_path("XDG_DATA_DIRS", data_dir, "/usr/local/share:/usr/share");
+
+    gs_free char* schemas = g_build_filename(data_dir, "glib-2.0", "schemas", nullptr);
+    g_setenv("GSETTINGS_SCHEMA_DIR", schemas, true);
+
+    gs_free char* loaders = g_build_filename(pkglib_dir, "loaders.cache", nullptr);
+    g_setenv("GDK_PIXBUF_MODULE_FILE", loaders, true);
+
+    gs_free char* resources = g_build_filename(bundle_path, "Contents", "Resources", nullptr);
+    g_setenv("GTK_DATA_PREFIX", resources, true);
+    g_setenv("GTK_EXE_PREFIX", resources, true);
+  }
+
+  /* There is no dconf service on macOS. Without this, glib would use
+   * NSUserDefaults, which knows nothing about the types of the keys and does
+   * not notice changes. The key file is ~/.config/glib-2.0/settings/keyfile.
+   */
+  g_setenv("GSETTINGS_BACKEND", "keyfile", false);
+
+  /* All D-Bus users in this process talk to our own bus */
+  gs_free char* bus = dup_bus_path();
+  gs_free char* escaped = g_dbus_address_escape_value(bus);
+  gs_free char* address = g_strdup_printf("unix:path=%s", escaped);
+  g_setenv("DBUS_SESSION_BUS_ADDRESS", address, true);
+}
+
+char**
+terminal_macos_dup_child_environ(void)
+{
+  return g_strdupv(child_environ);
+}
+
+/* Private bus */
+
+static bool
+is_test_instance(void)
+{
+  auto const dir = g_getenv(ENV_RUNTIME_DIR);
+  return dir && dir[0];
+}
+
+static char const*
+get_runtime_dir(void)
+{
+  static char* dir;
+  if (dir)
+    return dir;
+
+  if (is_test_instance()) {
+    dir = g_strdup(g_getenv(ENV_RUNTIME_DIR));
+  } else {
+    /* This is private to the user, and short enough for a socket */
+    char buf[PATH_MAX];
+    auto const r = confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof(buf));
+    if (r > 0 && r <= sizeof(buf))
+      dir = g_build_filename(buf, "gnome-terminal", nullptr);
+    else
+      dir = g_build_filename(g_get_user_cache_dir(), "gnome-terminal", nullptr);
+  }
+
+  g_mkdir_with_parents(dir, 0700);
+  return dir;
+}
+
+static int
+lock_runtime_file(char const* name)
+{
+  gs_free char* path = g_build_filename(get_runtime_dir(), name, nullptr);
+  auto const fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd == -1)
+    return -1;
+
+  while (flock(fd, LOCK_EX) == -1 && errno == EINTR)
+    ;
+  return fd;
+}
+
+static bool
+bus_is_alive(void)
+{
+  gs_free char* path = dup_bus_path();
+  struct sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  if (g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path)) >= sizeof(addr.sun_path))
+    return false;
+
+  auto const fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd == -1)
+    return false;
+
+  auto const r = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+  close(fd);
+  return r == 0;
+}
+
+/* A connection of our own, since the shared one from g_bus_get_sync()
+ * would exit the process when the bus goes away.
+ */
+static GDBusConnection*
+bus_connect(GError** error)
+{
+  auto const connection =
+    g_dbus_connection_new_for_address_sync(g_getenv("DBUS_SESSION_BUS_ADDRESS"),
+                                           GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+                                                                G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+                                           nullptr, nullptr, error);
+  if (connection)
+    g_dbus_connection_set_exit_on_close(connection, false);
+  return connection;
+}
+
+static bool
+bus_name_has_owner(GDBusConnection* connection,
+                   char const* name)
+{
+  gs_unref_variant auto reply =
+    g_dbus_connection_call_sync(connection, DBUS_NAME, DBUS_PATH, DBUS_NAME,
+                                "NameHasOwner", g_variant_new("(s)", name),
+                                G_VARIANT_TYPE("(b)"),
+                                G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, nullptr);
+  gboolean has_owner = false;
+  if (reply)
+    g_variant_get(reply, "(b)", &has_owner);
+  return has_owner;
+}
+
+static bool
+server_is_running(char const* app_id)
+{
+  if (!bus_is_alive())
+    return false;
+
+  gs_unref_object GDBusConnection* connection = bus_connect(nullptr);
+  return connection && bus_name_has_owner(connection, app_id);
+}
+
+/* Starting programs */
+
+static bool
+spawn_detached(char const* const* argv,
+               char const* const* envv,
+               int inherit_fd,
+               GError** error)
+{
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                           POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+  sigset_t set;
+  sigfillset(&set);
+  posix_spawnattr_setsigdefault(&attr, &set);
+  sigemptyset(&set);
+  posix_spawnattr_setsigmask(&attr, &set);
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+  if (is_test_instance()) {
+    posix_spawn_file_actions_addinherit_np(&actions, 1);
+    posix_spawn_file_actions_addinherit_np(&actions, 2);
+  } else {
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+  }
+  if (inherit_fd != -1)
+    posix_spawn_file_actions_addinherit_np(&actions, inherit_fd);
+
+  pid_t pid;
+  auto const r = posix_spawn(&pid, argv[0], &actions, &attr,
+                             const_cast<char**>(argv),
+                             const_cast<char**>(envv));
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attr);
+
+  if (r != 0) {
+    g_set_error(error, G_IO_ERROR, g_io_error_from_errno(r),
+                "Failed to run %s: %s", argv[0], g_strerror(r));
+    return false;
+  }
+
+  return true;
+}
+
+static NSURL*
+app_url(void)
+{
+  return bundle_path ? [NSURL fileURLWithPath:@(bundle_path) isDirectory:YES] : nil;
+}
+
+static bool
+open_app(bool launch,
+         bool activate,
+         GError** error)
+{
+  NSWorkspaceOpenConfiguration* config = [NSWorkspaceOpenConfiguration configuration];
+  config.activates = activate;
+  config.addsToRecentItems = NO;
+  if (launch)
+    config.arguments = @[@"--no-window"];
+
+  /* The handler is called on another queue */
+  __block NSError* open_error = nil;
+  auto const done = dispatch_semaphore_create(0);
+  [NSWorkspace.sharedWorkspace openApplicationAtURL:app_url()
+                                      configuration:config
+                                  completionHandler:^(NSRunningApplication* app, NSError* err) {
+      open_error = [err retain];
+      dispatch_semaphore_signal(done);
+    }];
+  auto const timed_out =
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC)) != 0;
+  if (timed_out || open_error) {
+    g_set_error(error, G_IO_ERROR, timed_out ? G_IO_ERROR_TIMED_OUT : G_IO_ERROR_FAILED,
+                "Failed to open %s: %s", bundle_path,
+                timed_out ? "timed out" : open_error.localizedDescription.UTF8String);
+    return false;
+  }
+
+  return true;
+}
+
+static bool
+launch_server(char const* app_id,
+              GError** error)
+{
+  if (bundle_path && !is_test_instance() && g_str_equal(app_id, TERMINAL_APPLICATION_ID))
+    return open_app(true, true, error);
+
+  /* A second instance, for development and tests */
+  gs_free char* exe = bundle_path
+    ? g_build_filename(bin_dir, "gnome-terminal-server", nullptr)
+    : g_build_filename(libexec_dir, "gnome-terminal-server", nullptr);
+  char const* const argv[] = { exe, "--no-window", "--app-id", app_id, nullptr };
+  gs_strfreev auto envv = g_strdupv(child_environ);
+  if (is_test_instance())
+    envv = g_environ_setenv(envv, ENV_RUNTIME_DIR, g_getenv(ENV_RUNTIME_DIR), true);
+  return spawn_detached(argv, envv, -1, error);
+}
+
+gboolean
+terminal_macos_ensure_server(char const* app_id,
+                             GError** error)
+{
+  if (!app_id)
+    app_id = TERMINAL_APPLICATION_ID;
+
+  /* When run many times at once, only one must launch the app */
+  auto const lock = lock_runtime_file("launch.lock");
+  bool ok = true;
+
+  @autoreleasepool {
+    if (!server_is_running(app_id)) {
+      ok = launch_server(app_id, error);
+
+      auto const deadline = g_get_monotonic_time() + LAUNCH_TIMEOUT_US;
+      while (ok && !server_is_running(app_id)) {
+        if (g_get_monotonic_time() > deadline) {
+          g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                              "Timed out waiting for GNOME Terminal to start");
+          ok = false;
+          break;
+        }
+        g_usleep(10 * 1000);
+      }
+    }
+  }
+
+  if (lock != -1)
+    close(lock);
+  return ok;
+}
+
+void
+terminal_macos_activate_server(void)
+{
+  if (!bundle_path || is_test_instance())
+    return;
+
+  @autoreleasepool {
+    open_app(false, true, nullptr);
+  }
+}
+
+#if defined(TERMINAL_SERVER) || defined(TERMINAL_PREFERENCES)
+
+/* Appearance */
+
+static struct {
+  TerminalMacosAppearanceFunc func;
+  void* user_data;
+} appearance;
+
+gboolean
+terminal_macos_get_system_is_dark(void)
+{
+  @autoreleasepool {
+    /* Not NSApp.effectiveAppearance, since we override that */
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+    NSString* style = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"];
+    return style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame;
+  }
+}
+
+static gboolean
+appearance_changed_idle_cb(void* user_data)
+{
+  if (appearance.func)
+    appearance.func(appearance.user_data);
+  return G_SOURCE_REMOVE;
+}
+
+void
+terminal_macos_watch_appearance(TerminalMacosAppearanceFunc func,
+                                void* user_data)
+{
+  appearance.func = func;
+  appearance.user_data = user_data;
+
+  static id observer;
+  if (observer)
+    return;
+
+  observer = [[NSDistributedNotificationCenter.defaultCenter
+                addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                            object:nil
+                             queue:nil
+                        usingBlock:^(NSNotification* notification) {
+        g_idle_add(appearance_changed_idle_cb, nullptr);
+      }] retain];
+}
+
+void
+terminal_macos_set_dark(gboolean dark)
+{
+  @autoreleasepool {
+    NSApp.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua
+                                                          : NSAppearanceNameAqua];
+  }
+}
+
+/* Default terminal */
+
+/* What opens a shell script or program that is double-clicked in Finder */
+static NSArray<UTType*>*
+default_types(void)
+{
+  auto const types = [NSMutableArray<UTType*> array];
+  for (NSString* identifier in @[@"com.apple.terminal.shell-script", @"public.unix-executable"]) {
+    UTType* type = [UTType typeWithIdentifier:identifier];
+    if (type)
+      [types addObject:type];
+  }
+  return types;
+}
+
+gboolean
+terminal_macos_is_default(void)
+{
+  if (!bundle_path)
+    return true; /* cannot change it anyway */
+
+  @autoreleasepool {
+    for (UTType* type in default_types()) {
+      NSURL* url = [NSWorkspace.sharedWorkspace URLForApplicationToOpenContentType:type];
+      NSString* identifier = url ? [NSBundle bundleWithURL:url].bundleIdentifier : nil;
+      if (![identifier isEqualToString:@BUNDLE_ID])
+        return false;
+    }
+  }
+
+  return true;
+}
+
+gboolean
+terminal_macos_make_default(void)
+{
+  if (!bundle_path || is_test_instance())
+    return false;
+
+  @autoreleasepool {
+    auto const group = dispatch_group_create();
+    __block bool ok = true;
+    for (UTType* type in default_types()) {
+      dispatch_group_enter(group);
+      [NSWorkspace.sharedWorkspace setDefaultApplicationAtURL:app_url()
+                                            toOpenContentType:type
+                                            completionHandler:^(NSError* error) {
+          if (error) {
+            g_printerr("Failed to become the default terminal: %s\n",
+                       error.localizedDescription.UTF8String);
+            ok = false;
+          }
+          dispatch_group_leave(group);
+        }];
+    }
+
+    /* The system may ask the user, so do not wait forever */
+    dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+    return ok;
+  }
+}
+
+/* Opening links */
+
+/* Whether opening @url would run something. Text printed by a program in the
+ * terminal can contain a link to any file, so those are only shown in Finder.
+ */
+static bool
+url_is_dangerous(NSURL* url)
+{
+  NSNumber* is_directory = nil;
+  NSNumber* is_package = nil;
+  NSNumber* is_executable = nil;
+  UTType* type = nil;
+  [url getResourceValue:&is_directory forKey:NSURLIsDirectoryKey error:nil];
+  [url getResourceValue:&is_package forKey:NSURLIsPackageKey error:nil];
+  [url getResourceValue:&is_executable forKey:NSURLIsExecutableKey error:nil];
+  [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
+
+  if (is_directory.boolValue)
+    return is_package.boolValue;
+
+  if (is_executable.boolValue)
+    return true;
+
+  for (UTType* t in @[UTTypeExecutable, UTTypeScript, UTTypeApplication]) {
+    if ([type conformsToType:t])
+      return true;
+  }
+
+  for (NSString* ext in @[@"command", @"tool", @"terminal", @"pkg", @"mpkg", @"dmg", @"webloc",
+                          @"inetloc", @"fileloc", @"workflow", @"action", @"mobileconfig", @"jar"]) {
+    if ([url.pathExtension caseInsensitiveCompare:ext] == NSOrderedSame)
+      return true;
+  }
+
+  return false;
+}
+
+gboolean
+terminal_macos_open_uri(char const* uri,
+                        GError** error)
+{
+  @autoreleasepool {
+    NSURL* url = [NSURL URLWithString:@(uri)];
+    if (!url) {
+      gs_free char* escaped = g_uri_escape_string(uri, G_URI_RESERVED_CHARS_ALLOWED_IN_PATH "?#[]%", false);
+      url = [NSURL URLWithString:@(escaped)];
+    }
+    if (!url || !url.scheme) {
+      g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid address “%s”", uri);
+      return false;
+    }
+
+    if (url.isFileURL) {
+      url = [NSURL fileURLWithPath:url.path.stringByResolvingSymlinksInPath];
+      if (![url checkResourceIsReachableAndReturnError:nil]) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No such file or directory: %s", url.path.UTF8String);
+        return false;
+      }
+      if (url_is_dangerous(url)) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
+        return true;
+      }
+    }
+
+    if (![NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url]) {
+      g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                  "No application is installed for “%s” links", url.scheme.UTF8String);
+      return false;
+    }
+
+    if (![NSWorkspace.sharedWorkspace openURL:url]) {
+      g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Failed to open “%s”", uri);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/* The manual is converted to HTML at build time, see macos/build.sh */
+gboolean
+terminal_macos_show_help(char const* topic,
+                         GError** error)
+{
+  gs_free char* page = g_strdup_printf("%s.html", topic ? topic : "index");
+
+  for (auto langs = g_get_language_names(); langs && *langs; ++langs) {
+    gs_free char* path = g_build_filename(data_dir, "help", *langs, "gnome-terminal", page, nullptr);
+    if (!g_file_test(path, G_FILE_TEST_EXISTS))
+      continue;
+
+    @autoreleasepool {
+      if ([NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@(path)]])
+        return true;
+    }
+  }
+
+  gs_free char* path = g_build_filename(data_dir, "help", "C", "gnome-terminal", page, nullptr);
+  @autoreleasepool {
+    if (g_file_test(path, G_FILE_TEST_EXISTS) &&
+        [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@(path)]])
+      return true;
+  }
+
+  g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Help page not found: %s", path);
+  return false;
+}
+
+#endif /* TERMINAL_SERVER || TERMINAL_PREFERENCES */
+
+#ifdef TERMINAL_SERVER
+
+/* Processes */
+
+char*
+terminal_macos_dup_process_cwd(int pid)
+{
+  struct proc_vnodepathinfo info;
+  if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+      info.pvi_cdir.vip_path[0] != '/')
+    return nullptr;
+
+  return g_strdup(info.pvi_cdir.vip_path);
+}
+
+/* Returns the same as /proc/PID/cmdline on Linux: the
+ * arguments, each terminated with a nul byte.
+ */
+char*
+terminal_macos_dup_process_args(int pid,
+                                gsize* len)
+{
+  int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
+  size_t size = 0;
+  if (sysctl(mib, 3, nullptr, &size, nullptr, 0) == 0 && size > sizeof(int)) {
+    gs_free auto buf = reinterpret_cast<char*>(g_malloc0(size + 1));
+    if (sysctl(mib, 3, buf, &size, nullptr, 0) == 0 && size > sizeof(int)) {
+      /* argc, the path of the program, padding, then argv and the environment */
+      int argc;
+      memcpy(&argc, buf, sizeof(argc));
+      auto const end = buf + size;
+      auto p = buf + sizeof(argc);
+      while (p < end && *p)
+        ++p;
+      while (p < end && !*p)
+        ++p;
+
+      auto q = p;
+      for (int i = 0; i < argc && q < end; ++i)
+        q += strlen(q) + 1;
+      if (q > end)
+        q = end;
+      if (q > p) {
+        *len = q - p;
+        auto const args = reinterpret_cast<char*>(g_malloc0(*len + 1));
+        memcpy(args, p, *len);
+        return args;
+      }
+    }
+  }
+
+  /* Not allowed for processes of other users, e.g. sudo */
+  struct proc_bsdshortinfo info;
+  if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof(info)) == sizeof(info)) {
+    auto const name = g_strndup(info.pbsi_comm, sizeof(info.pbsi_comm));
+    *len = strlen(name) + 1;
+    return name;
+  }
+
+  return nullptr;
+}
+
+/* Bus server */
+
+static int
+read_bus_pid(void)
+{
+  gs_free char* path = g_build_filename(get_runtime_dir(), "bus.pid", nullptr);
+  gs_free char* contents = nullptr;
+  if (!g_file_get_contents(path, &contents, nullptr, nullptr))
+    return -1;
+
+  auto const pid = int(g_ascii_strtoll(contents, nullptr, 10));
+  char exe[PROC_PIDPATHINFO_MAXSIZE];
+  if (pid <= 1 || proc_pidpath(pid, exe, sizeof(exe)) <= 0 ||
+      !g_str_has_suffix(exe, "/dbus-daemon"))
+    return -1;
+
+  return pid;
+}
+
+/* Called with the lock held */
+static bool
+start_bus(GError** error)
+{
+  if (bus_is_alive())
+    return true;
+
+  gs_free char* socket = dup_bus_path();
+  gs_free char* config = g_build_filename(get_runtime_dir(), "bus.conf", nullptr);
+  gs_free char* pid = g_build_filename(get_runtime_dir(), "bus.pid", nullptr);
+  gs_free char* address = g_markup_escape_text(g_getenv("DBUS_SESSION_BUS_ADDRESS"), -1);
+  gs_free char* pid_escaped = g_markup_escape_text(pid, -1);
+
+  /* Like the standard session bus, but without any services that it could start */
+  gs_free char* contents =
+    g_strdup_printf("<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
+                    " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+                    "<busconfig>\n"
+                    "  <type>session</type>\n"
+                    "  <listen>%s</listen>\n"
+                    "  <auth>EXTERNAL</auth>\n"
+                    "  <pidfile>%s</pidfile>\n"
+                    "  <policy context=\"default\">\n"
+                    "    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n"
+                    "    <allow eavesdrop=\"true\"/>\n"
+                    "    <allow own=\"*\"/>\n"
+                    "  </policy>\n"
+                    "  <limit name=\"max_incoming_bytes\">1000000000</limit>\n"
+                    "  <limit name=\"max_outgoing_bytes\">1000000000</limit>\n"
+                    "  <limit name=\"max_message_size\">1000000000</limit>\n"
+                    "</busconfig>\n",
+                    address, pid_escaped);
+  if (!g_file_set_contents(config, contents, -1, error))
+    return false;
+
+  g_unlink(socket);
+  g_unlink(pid);
+
+  gs_free char* exe = bundle_path
+    ? g_build_filename(bundle_path, "Contents", "Helpers", "dbus-daemon", nullptr)
+    : g_find_program_in_path("dbus-daemon");
+  if (!exe) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "dbus-daemon not found");
+    return false;
+  }
+
+  int fds[2];
+  if (pipe(fds) == -1) {
+    g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(errno), g_strerror(errno));
+    return false;
+  }
+  fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+
+  gs_free char* config_arg = g_strconcat("--config-file=", config, nullptr);
+  gs_free char* address_arg = g_strdup_printf("--print-address=%d", fds[1]);
+  char const* const argv[] = { exe, config_arg, "--nofork", "--nosyslog", address_arg, nullptr };
+  char const* const envv[] = { "PATH=/usr/bin:/bin", nullptr };
+  auto const spawned = spawn_detached(argv, envv, fds[1], error);
+  close(fds[1]);
+
+  /* It prints the address when it is ready, or closes the pipe when it fails */
+  char c;
+  ssize_t r = 0;
+  if (spawned) {
+    do {
+      r = read(fds[0], &c, 1);
+    } while (r == -1 && errno == EINTR);
+  }
+  close(fds[0]);
+
+  if (spawned && r != 1)
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "dbus-daemon failed to start");
+  return spawned && r == 1;
+}
+
+/* Stops the bus, unless another instance still uses it */
+static void
+stop_bus(void)
+{
+  auto const lock = lock_runtime_file("bus.lock");
+  auto const pid = read_bus_pid();
+  gs_unref_object GDBusConnection* connection = pid != -1 ? bus_connect(nullptr) : nullptr;
+  bool idle = false;
+
+  /* Give the clients the time to receive the last messages, and to go away */
+  for (int i = 0; connection && !idle && i < 25; ++i) {
+    gs_unref_variant auto reply =
+      g_dbus_connection_call_sync(connection, DBUS_NAME, DBUS_PATH, DBUS_NAME, "ListNames",
+                                  nullptr, G_VARIANT_TYPE("(as)"),
+                                  G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr);
+    if (!reply)
+      break;
+
+    gs_unref_variant auto names = g_variant_get_child_value(reply, 0);
+    idle = g_variant_n_children(names) <= 2; /* the bus itself, and @connection */
+    if (!idle)
+      g_usleep(20 * 1000);
+  }
+
+  if (idle) {
+    gs_free char* socket = dup_bus_path();
+    g_unlink(socket);
+    kill(pid, SIGTERM);
+  }
+
+  if (lock != -1)
+    close(lock);
+}
+
+/* Set while we own the name on the bus */
+static bool stop_bus_at_exit;
+
+static void
+stop_bus_atexit(void)
+{
+  if (!stop_bus_at_exit)
+    return;
+  stop_bus_at_exit = false;
+
+  /* Drop the shared connection first, since stop_bus() waits for that */
+  auto const app = g_application_get_default();
+  auto const connection = app ? g_application_get_dbus_connection(app) : nullptr;
+  if (connection) {
+    g_dbus_connection_set_exit_on_close(connection, false);
+    g_dbus_connection_flush_sync(connection, nullptr, nullptr);
+    g_dbus_connection_close_sync(connection, nullptr, nullptr);
+  }
+  stop_bus();
+}
+
+static bool open_window_on_launch;
+
+gboolean
+terminal_macos_server_init(char const* app_id,
+                           gboolean open_window,
+                           int* exit_status)
+{
+  if (!app_id)
+    app_id = TERMINAL_APPLICATION_ID;
+
+  open_window_on_launch = open_window;
+
+  gs_free_error GError* error = nullptr;
+  auto const lock = lock_runtime_file("bus.lock");
+  auto const started = start_bus(&error);
+  if (lock != -1)
+    close(lock);
+
+  if (!started) {
+    g_printerr("Failed to start the message bus: %s\n", error->message);
+    *exit_status = EXIT_FAILURE;
+    return false;
+  }
+
+  if (server_is_running(app_id)) {
+    /* Another copy of the app is running already, let that one open the window */
+    *exit_status = EXIT_SUCCESS;
+    if (open_window) {
+      gs_free char* exe = g_build_filename(bin_dir, "gnome-terminal", nullptr);
+      char const* const argv[] = { exe, "--app-id", app_id, nullptr };
+      if (!spawn_detached(argv, child_environ, -1, &error)) {
+        g_printerr("%s\n", error->message);
+        *exit_status = EXIT_FAILURE;
+      }
+    }
+    return false;
+  }
+
+  stop_bus_at_exit = true;
+  atexit(stop_bus_atexit);
+  return true;
+}
+
+/* New terminals. This does the same as the client. */
+
+struct NewTerminalData {
+  char* cwd;
+  char** argv;
+};
+
+static void
+new_terminal_exec_cb(GObject* source,
+                     GAsyncResult* result,
+                     void* user_data)
+{
+  gs_free_error GError* error = nullptr;
+  gs_unref_variant auto reply =
+    g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+  if (!reply)
+    g_printerr("Error: %s\n", error->message);
+
+  g_application_release(g_application_get_default());
+}
+
+static void
+new_terminal_created_cb(GObject* source,
+                        GAsyncResult* result,
+                        void* user_data)
+{
+  auto const data = reinterpret_cast<NewTerminalData*>(user_data);
+  gs_free_error GError* error = nullptr;
+  gs_unref_variant auto reply =
+    g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+  if (reply) {
+    char const* path;
+    g_variant_get(reply, "(&o)", &path);
+
+    GVariantBuilder options;
+    g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
+    terminal_client_append_exec_options(&options, true /* pass environment */, data->cwd,
+                                        nullptr, 0, data->argv == nullptr);
+
+    auto const argc = data->argv ? int(g_strv_length(data->argv)) : 0;
+    g_dbus_connection_call(G_DBUS_CONNECTION(source),
+                           g_dbus_connection_get_unique_name(G_DBUS_CONNECTION(source)),
+                           path, TEMRINAL_RECEIVER_INTERFACE_NAME, "Exec",
+                           g_variant_new("(@a{sv}@aay)",
+                                         g_variant_builder_end(&options),
+                                         g_variant_new_bytestring_array(data->argv, argc)),
+                           nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
+                           new_terminal_exec_cb, nullptr);
+  } else {
+    g_printerr("Error creating terminal: %s\n", error->message);
+    g_application_release(g_application_get_default());
+  }
+
+  g_free(data->cwd);
+  g_strfreev(data->argv);
+  g_free(data);
+}
+
+void
+terminal_macos_new_terminal(char const* cwd,
+                            char const* const* argv,
+                            gboolean in_tab)
+{
+  auto const app = g_application_get_default();
+  auto const connection = g_application_get_dbus_connection(app);
+  g_return_if_fail(connection != nullptr);
+
+  auto const data = g_new0(NewTerminalData, 1);
+  data->cwd = g_strdup(cwd ? cwd : g_get_home_dir());
+  data->argv = g_strdupv(const_cast<char**>(argv));
+
+  GVariantBuilder options;
+  g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
+  g_variant_builder_add(&options, "{sv}", "encoding", g_variant_new_string("UTF-8"));
+  g_variant_builder_add(&options, "{sv}", "active", g_variant_new_boolean(true));
+  g_variant_builder_add(&options, "{sv}", "present-window", g_variant_new_boolean(true));
+
+  auto const window = in_tab ? gtk_application_get_active_window(GTK_APPLICATION(app)) : nullptr;
+  if (window && GTK_IS_APPLICATION_WINDOW(window))
+    g_variant_builder_add(&options, "{sv}", "window-id",
+                          g_variant_new_uint32(gtk_application_window_get_id(GTK_APPLICATION_WINDOW(window))));
+
+  g_application_hold(app);
+  g_dbus_connection_call(connection, g_dbus_connection_get_unique_name(connection),
+                         TERMINAL_FACTORY_OBJECT_PATH, TERMINAL_FACTORY_INTERFACE_NAME,
+                         "CreateInstance",
+                         g_variant_new("(@a{sv})", g_variant_builder_end(&options)),
+                         G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
+                         new_terminal_created_cb, data);
+}
+
+static void
+new_terminal_for_url(NSURL* url,
+                     bool in_tab)
+{
+  if (!url.isFileURL)
+    return;
+
+  NSNumber* is_directory = nil;
+  [url getResourceValue:&is_directory forKey:NSURLIsDirectoryKey error:nil];
+  if (is_directory.boolValue) {
+    terminal_macos_new_terminal(url.path.fileSystemRepresentation, nullptr, in_tab);
+    return;
+  }
+
+  /* A script or program. Run it in a shell, and stay in that shell afterwards. */
+  gs_free char* quoted = g_shell_quote(url.path.fileSystemRepresentation);
+  auto const shell = g_environ_getenv(child_environ, "SHELL");
+  gs_free char* shell_quoted = g_shell_quote(shell && shell[0] ? shell : "/bin/zsh");
+  gs_free char* command = g_strdup_printf("%s; exec %s -l", quoted, shell_quoted);
+  char const* const argv[] = { shell && shell[0] ? shell : "/bin/zsh", "-l", "-c", command, nullptr };
+  gs_free char* dir = g_strdup(url.path.stringByDeletingLastPathComponent.fileSystemRepresentation);
+  terminal_macos_new_terminal(dir, argv, in_tab);
+}
+
+/* Proxies */
+
+static void
+add_proxy(void (*set_env)(GHashTable*, char const*, char*),
+          GHashTable* env_table,
+          NSDictionary* proxies,
+          CFStringRef enable_key,
+          CFStringRef host_key,
+          CFStringRef port_key,
+          char const* scheme,
+          char const* variable)
+{
+  NSString* host = proxies[(__bridge NSString*)host_key];
+  NSNumber* port = proxies[(__bridge NSString*)port_key];
+  if (![proxies[(__bridge NSString*)enable_key] boolValue] || host.length == 0)
+    return;
+
+  set_env(env_table, variable,
+          port ? g_strdup_printf("%s://%s:%d/", scheme, host.UTF8String, port.intValue)
+               : g_strdup_printf("%s://%s/", scheme, host.UTF8String));
+}
+
+/* The proxies from System Settings, for programs that only look at the environment */
+void
+terminal_macos_add_proxy_env(void (*set_env)(GHashTable*, char const*, char*),
+                             GHashTable* env_table)
+{
+  @autoreleasepool {
+    NSDictionary* proxies = [(NSDictionary*)SCDynamicStoreCopyProxies(nullptr) autorelease];
+    if (!proxies)
+      return;
+
+    auto const before = g_hash_table_size(env_table);
+    add_proxy(set_env, env_table, proxies, kSCPropNetProxiesHTTPEnable, kSCPropNetProxiesHTTPProxy,
+              kSCPropNetProxiesHTTPPort, "http", "http_proxy");
+    add_proxy(set_env, env_table, proxies, kSCPropNetProxiesHTTPSEnable, kSCPropNetProxiesHTTPSProxy,
+              kSCPropNetProxiesHTTPSPort, "http", "https_proxy");
+    add_proxy(set_env, env_table, proxies, kSCPropNetProxiesFTPEnable, kSCPropNetProxiesFTPProxy,
+              kSCPropNetProxiesFTPPort, "http", "ftp_proxy");
+    add_proxy(set_env, env_table, proxies, kSCPropNetProxiesSOCKSEnable, kSCPropNetProxiesSOCKSProxy,
+              kSCPropNetProxiesSOCKSPort, "socks", "all_proxy");
+
+    NSArray<NSString*>* exceptions = proxies[(__bridge NSString*)kSCPropNetProxiesExceptionsList];
+    if (g_hash_table_size(env_table) != before && exceptions.count)
+      set_env(env_table, "no_proxy", g_strdup([exceptions componentsJoinedByString:@","].UTF8String));
+  }
+}
+
+/* Cocoa */
+
+@interface GnomeTerminalDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation GnomeTerminalDelegate
+
+- (void)applicationDidFinishLaunching:(NSNotification*)notification
+{
+  NSApp.servicesProvider = self;
+
+  /* Not when launched to open a file or for a service, those open their own window */
+  NSNumber* is_default = notification.userInfo[NSApplicationLaunchIsDefaultLaunchKey];
+  if (open_window_on_launch && (!is_default || is_default.boolValue))
+    terminal_macos_new_terminal(nullptr, nullptr, false);
+}
+
+/* Clicked in the Dock, or opened again */
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender
+                    hasVisibleWindows:(BOOL)visible
+{
+  if (visible)
+    return YES;
+
+  bool have_window = false;
+  for (auto l = gtk_application_get_windows(GTK_APPLICATION(g_application_get_default())); l; l = l->next) {
+    have_window = true;
+    gtk_window_present(GTK_WINDOW(l->data));
+    break;
+  }
+
+  if (!have_window && open_window_on_launch)
+    terminal_macos_new_terminal(nullptr, nullptr, false);
+  return NO;
+}
+
+- (void)application:(NSApplication*)application openURLs:(NSArray<NSURL*>*)urls
+{
+  for (NSURL* url in urls)
+    new_terminal_for_url(url, false);
+}
+
+- (NSMenu*)applicationDockMenu:(NSApplication*)sender
+{
+  NSMenu* menu = [[[NSMenu alloc] init] autorelease];
+  NSMenuItem* item = [menu addItemWithTitle:@(_("New Window"))
+                                     action:@selector(newWindow:)
+                              keyEquivalent:@""];
+  item.target = self;
+  item = [menu addItemWithTitle:@(_("Preferences"))
+                         action:@selector(showPreferences:)
+                  keyEquivalent:@""];
+  item.target = self;
+  return menu;
+}
+
+- (void)newWindow:(id)sender
+{
+  terminal_macos_new_terminal(nullptr, nullptr, false);
+  [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)showPreferences:(id)sender
+{
+  g_action_group_activate_action(G_ACTION_GROUP(g_application_get_default()), "preferences", nullptr);
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+  terminal_app_quit_all();
+
+  /* On logout or shutdown, canceling would stop that, so only
+   * do it if there are windows left that wait for confirmation.
+   */
+  NSAppleEventDescriptor* event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+  if ([event attributeDescriptorForKeyword:kAEQuitReason] &&
+      !gtk_application_get_windows(GTK_APPLICATION(g_application_get_default())))
+    return NSTerminateNow;
+
+  /* The main loop ends by itself after the last window is closed */
+  return NSTerminateCancel;
+}
+
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication*)app
+{
+  return YES;
+}
+
+/* Services menu, the counterpart of "Open in Terminal" in Nautilus */
+
+- (void)openPasteboard:(NSPasteboard*)pasteboard inTab:(bool)in_tab error:(NSString**)error
+{
+  NSArray<NSURL*>* urls =
+    [pasteboard readObjectsForClasses:@[NSURL.class]
+                              options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+  auto const dirs = [NSMutableOrderedSet<NSString*> orderedSet];
+  for (NSURL* url in urls) {
+    NSNumber* is_directory = nil;
+    [url getResourceValue:&is_directory forKey:NSURLIsDirectoryKey error:nil];
+    [dirs addObject:is_directory.boolValue ? url.path : url.path.stringByDeletingLastPathComponent];
+  }
+
+  if (dirs.count == 0) {
+    *error = @"No folder is selected";
+    return;
+  }
+
+  for (NSString* dir in dirs)
+    terminal_macos_new_terminal(dir.fileSystemRepresentation, nullptr, in_tab);
+  [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)openWindowHere:(NSPasteboard*)pasteboard userData:(NSString*)data error:(NSString**)error
+{
+  [self openPasteboard:pasteboard inTab:false error:error];
+}
+
+- (void)openTabHere:(NSPasteboard*)pasteboard userData:(NSString*)data error:(NSString**)error
+{
+  [self openPasteboard:pasteboard inTab:true error:error];
+}
+
+@end
+
+void
+terminal_macos_server_setup_app(GApplication* app)
+{
+  @autoreleasepool {
+    static GnomeTerminalDelegate* delegate;
+    delegate = [[GnomeTerminalDelegate alloc] init];
+    NSApp.delegate = delegate;
+
+    /* These belong to GNOME Terminal's own tabs */
+    NSWindow.allowsAutomaticWindowTabbing = NO;
+
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{
+        /* No press-and-hold accent popup: keys must repeat */
+        @"ApplePressAndHoldEnabled": @NO,
+        /* No "Start Dictation" and "Emoji & Symbols" items in the Edit menu */
+        @"NSDisabledDictationMenuItem": @YES,
+        @"NSDisabledCharacterPaletteMenuItem": @YES,
+      }];
+  }
+}
+
+#endif /* TERMINAL_SERVER */

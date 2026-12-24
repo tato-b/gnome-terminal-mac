@@ -43,6 +43,11 @@
 #include "terminal-defines.hh"
 #include "terminal-libgsystem.hh"
 
+#ifdef __APPLE__
+#include <limits.h>
+#include "terminal-macos.hh"
+#endif
+
 static char *app_id = nullptr;
 
 #define INACTIVITY_TIMEOUT (100 /* ms */)
@@ -96,8 +101,16 @@ option_app_id_cb (const gchar *option_name,
   return TRUE;
 }
 
+#ifdef __APPLE__
+static gboolean no_window = FALSE;
+#endif
+
 static const GOptionEntry options[] = {
   { "app-id", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_CALLBACK, (void*)option_app_id_cb, "Application ID", "ID" },
+#ifdef __APPLE__
+  /* Used by the client, which opens its own window */
+  { "no-window", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &no_window, "Don't open a window", nullptr },
+#endif
   { nullptr }
 };
 
@@ -125,7 +138,16 @@ increase_rlimit_nofile (void)
   if (pthread_atfork (nullptr, nullptr, atfork_child_restore_rlimit_nofile) != 0)
     return FALSE;
 
+#ifdef __APPLE__
+  /* The hard limit is usually unlimited, but the kernel only accepts so many. Don't
+   * touch the hard limit, since it could not be raised again for the children.
+   */
+  l = sv_rlimit_nofile;
+  if (l.rlim_cur < rlim_t(OPEN_MAX))
+    l.rlim_cur = MIN (rlim_t(OPEN_MAX), l.rlim_max);
+#else
   l.rlim_cur = l.rlim_max = sv_rlimit_nofile.rlim_max;
+#endif
   if (setrlimit (RLIMIT_NOFILE, &l) < 0)
     return FALSE;
 
@@ -193,6 +215,12 @@ init_server (int argc,
     return _EXIT_FAILURE_GTK_INIT;
   }
 
+#ifdef __APPLE__
+  int exit_status;
+  if (!terminal_macos_server_init (app_id, !no_window, &exit_status))
+    exit (exit_status);
+#endif
+
   if (!increase_rlimit_nofile ()) {
     auto const errsv = errno;
     g_printerr ("Failed to increase RLIMIT_NOFILE: %s\n", g_strerror(errsv));
@@ -202,6 +230,10 @@ init_server (int argc,
   auto const app = terminal_app_new (app_id, G_APPLICATION_IS_SERVICE, nullptr);
   g_free (app_id);
   app_id = nullptr;
+
+#ifdef __APPLE__
+  terminal_macos_server_setup_app (app);
+#endif
 
   /* We stay around a bit after the last window closed */
   g_application_set_inactivity_timeout (app, INACTIVITY_TIMEOUT);
@@ -214,6 +246,10 @@ int
 main (int argc,
       char *argv[])
 {
+#ifdef __APPLE__
+  terminal_macos_early_init ();
+#endif
+
   gs_unref_object GApplication *app = nullptr;
   int r = init_server (argc, argv, &app);
   if (r != 0)

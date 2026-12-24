@@ -26,6 +26,9 @@
 #include "terminal-debug.hh"
 #include "terminal-defines.hh"
 #include "terminal-libgsystem.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 #ifdef TERMINAL_PREFERENCES
 #include "terminal-debug.hh"
@@ -251,6 +254,16 @@ terminal_client_get_environment_filters (void)
     "WCWIDTH_CJK_LEGACY",
     "WINDOWID",
     "XDG_ACTIVATION_TOKEN",
+#ifdef __APPLE__
+    /* Set by launchd and LaunchServices for the app, not its children */
+    "XPC_FLAGS",
+    "XPC_SERVICE_NAME",
+    "__CFBundleIdentifier",
+    /* Set by Terminal.app, iTerm2 and Ghostty. The last one points to their own terminfo. */
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "TERMINFO",
+#endif
     nullptr
   };
 
@@ -265,6 +278,11 @@ terminal_client_get_environment_prefix_filters (void)
     // "VTE_", ?
 
     /* other terminals */
+#ifdef __APPLE__
+    "ALACRITTY_",
+    "GHOSTTY_",
+    "KITTY_",
+#endif
     "FOOT_",
     "ITERM2_",
     "MC_",
@@ -376,7 +394,11 @@ terminal_client_append_exec_options (GVariantBuilder *builder,
   if (pass_environment) {
     gs_strfreev char **envv;
 
+#ifdef __APPLE__
+    envv = terminal_macos_dup_child_environ ();
+#else
     envv = g_get_environ ();
+#endif
     envv = terminal_client_filter_environment (envv);
 
     envv = g_environ_unsetenv (envv, TERMINAL_ENV_SERVICE_NAME);

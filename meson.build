@@ -120,6 +120,10 @@ gt_gettext_domain = gt_name
 
 # Compilers
 
+if host_machine.system() == 'darwin'
+  add_languages('objcpp', native: false)
+endif
+
 # C compiler
 
 cc = meson.get_compiler('c')
@@ -135,6 +139,9 @@ cxx = meson.get_compiler('cpp')
 cxx_std_opt = '-std=' + cxx_req_std
 assert(cxx.has_argument(cxx_std_opt), 'option ' + cxx_std_opt + ' not supported by ' + cxx.get_id())
 add_project_arguments(cxx_std_opt, language: 'cpp')
+if host_machine.system() == 'darwin'
+  add_project_arguments(cxx_std_opt, language: 'objcpp')
+endif
 
 # The above only checks that the compiler supports the given -std option,
 # but not that the compiler really supports that C++ standard version.
@@ -382,6 +389,12 @@ pthreads_dep  = dependency('threads')
 schemas_dep   = dependency('gsettings-desktop-schemas',
                                            version: '>=' + schemas_req_version)
 uuid_dep      = dependency('uuid')
+
+if host_machine.system() == 'darwin'
+  macos_dep = dependency('appleframeworks', modules: ['Cocoa', 'SystemConfiguration', 'UniformTypeIdentifiers'])
+else
+  macos_dep = dependency('', required: false)
+endif
 
 if get_option('nautilus_extension')
   libnautilus_extension_dep = dependency('libnautilus-extension-4', version: '>=' + libnautilus_ext_req_version,)
