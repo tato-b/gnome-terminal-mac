@@ -1088,6 +1088,33 @@ action_copy_hyperlink_cb (GSimpleAction *action,
   gtk_clipboard_set_text (priv->clipboard, info->hyperlink, -1);
 }
 
+#ifdef __APPLE__
+
+/* In the Window menu */
+
+static void
+action_minimize_cb (GSimpleAction *action,
+                    GVariant *parameter,
+                    gpointer user_data)
+{
+  gtk_window_iconify (GTK_WINDOW (user_data));
+}
+
+static void
+action_maximize_cb (GSimpleAction *action,
+                    GVariant *parameter,
+                    gpointer user_data)
+{
+  auto const window = GTK_WINDOW (user_data);
+
+  if (gtk_window_is_maximized (window))
+    gtk_window_unmaximize (window);
+  else
+    gtk_window_maximize (window);
+}
+
+#endif /* __APPLE__ */
+
 static void
 action_enter_fullscreen_cb (GSimpleAction *action,
                             GVariant      *parameter,
@@ -2166,6 +2193,10 @@ terminal_window_init (TerminalWindow *window)
     { "copy-hyperlink",      action_copy_hyperlink_cb,   nullptr,   nullptr, nullptr },
     { "copy-match",          action_copy_match_cb,       nullptr,   nullptr, nullptr },
     { "edit-preferences",    action_edit_preferences_cb, nullptr,   nullptr, nullptr },
+#ifdef __APPLE__
+    { "minimize",            action_minimize_cb,         nullptr,   nullptr, nullptr },
+    { "maximize",            action_maximize_cb,         nullptr,   nullptr, nullptr },
+#endif
     { "enter-fullscreen",    action_enter_fullscreen_cb, nullptr,   nullptr, nullptr },
     { "find",                action_find_cb,             nullptr,   nullptr, nullptr },
     { "find-backward",       action_find_backward_cb,    nullptr,   nullptr, nullptr },

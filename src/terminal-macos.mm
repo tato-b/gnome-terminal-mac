@@ -18,6 +18,7 @@
 #include "config.h"
 
 #import <Cocoa/Cocoa.h>
+#import <CoreSpotlight/CoreSpotlight.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -50,6 +51,13 @@
 #include "terminal-defines.hh"
 #include "terminal-libgsystem.hh"
 #include "terminal-client-utils.hh"
+
+#ifdef TERMINAL_SERVER
+#include "terminal-app.hh"
+#include "terminal-screen.hh"
+#include "terminal-screen-container.hh"
+#include "terminal-window.hh"
+#endif
 
 #define ENV_RUNTIME_DIR "GNOME_TERMINAL_MACOS_RUNTIME_DIR"
 #define BUNDLE_ID "io.github.tato-b.GnomeTerminal"
@@ -1202,6 +1210,122 @@ terminal_macos_add_proxy_env(void (*set_env)(GHashTable*, char const*, char*),
   }
 }
 
+/* Spotlight finds the open terminals, the counterpart of the search provider
+ * for GNOME Shell. That one is asked while the user types, here the terminals
+ * must be in an index. It is stored on disk, so unlike on Linux it does not
+ * have the arguments of the running command, or text from the terminal.
+ */
+
+#define SEARCH_UPDATE_INTERVAL_S 5
+
+static NSMutableDictionary<NSString*, NSString*>* search_items; /* uuid → what was indexed */
+
+static NSString*
+search_domain(void)
+{
+  /* Other instances must not remove the ones from the real app */
+  auto const dir = g_getenv(ENV_RUNTIME_DIR);
+  return dir ? [@"terminals-" stringByAppendingString:@(dir).lastPathComponent] : @"terminals";
+}
+
+static gboolean
+search_update_cb(void* user_data)
+{
+  @autoreleasepool {
+    auto const changed = [NSMutableArray<CSSearchableItem*> array];
+    auto const gone = [NSMutableSet<NSString*> setWithArray:search_items.allKeys];
+
+    for (auto l = gtk_application_get_windows(GTK_APPLICATION(g_application_get_default())); l; l = l->next) {
+      if (!TERMINAL_IS_WINDOW(l->data))
+        continue;
+
+      gs_free_list GList* containers = terminal_window_list_screen_containers(TERMINAL_WINDOW(l->data));
+      for (auto c = containers; c; c = c->next) {
+        auto const screen = terminal_screen_container_get_screen(TERMINAL_SCREEN_CONTAINER(c->data));
+        gs_free char* process = nullptr;
+        gs_free char* cwd = terminal_screen_get_current_dir(screen);
+        auto const title = terminal_screen_get_title(screen);
+        terminal_screen_has_foreground_process(screen, &process, nullptr);
+
+        auto const uuid = @(terminal_screen_get_uuid(screen));
+        NSString* name = title && title[0] ? @(title) : @(_("Terminal"));
+        NSString* dir = cwd ? @(cwd) : nil;
+        NSString* program = process ? @(process) : nil;
+        if (!name || !uuid)
+          continue; /* not UTF-8 */
+
+        [gone removeObject:uuid];
+        auto const state = [NSString stringWithFormat:@"%@\n%@\n%@", name, dir, program];
+        if ([search_items[uuid] isEqualToString:state])
+          continue;
+        search_items[uuid] = state;
+
+        auto const attributes =
+          [[[CSSearchableItemAttributeSet alloc] initWithContentType:UTTypeItem] autorelease];
+        attributes.title = attributes.displayName = name;
+        auto const words = [NSMutableArray<NSString*> arrayWithObject:@"terminal"];
+        if (program)
+          [words addObject:program];
+        if (dir) {
+          [words addObjectsFromArray:dir.pathComponents];
+          attributes.contentDescription =
+            program ? [NSString stringWithFormat:@"%@ — %@", program, dir.stringByAbbreviatingWithTildeInPath]
+                    : dir.stringByAbbreviatingWithTildeInPath;
+        }
+        attributes.keywords = words;
+
+        auto const item = [[[CSSearchableItem alloc] initWithUniqueIdentifier:uuid
+                                                             domainIdentifier:search_domain()
+                                                                 attributeSet:attributes] autorelease];
+        /* In case it isn't removed because of a crash */
+        item.expirationDate = [NSDate dateWithTimeIntervalSinceNow:7 * 24 * 3600];
+        [changed addObject:item];
+      }
+    }
+
+    auto const index = CSSearchableIndex.defaultSearchableIndex;
+    if (changed.count)
+      [index indexSearchableItems:changed completionHandler:nil];
+    if (gone.count) {
+      [search_items removeObjectsForKeys:gone.allObjects];
+      [index deleteSearchableItemsWithIdentifiers:gone.allObjects completionHandler:nil];
+    }
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void
+search_clear(bool wait)
+{
+  auto const done = dispatch_semaphore_create(0);
+  [CSSearchableIndex.defaultSearchableIndex
+    deleteSearchableItemsWithDomainIdentifiers:@[search_domain()]
+                             completionHandler:^(NSError* error) { dispatch_semaphore_signal(done); }];
+  if (wait)
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+  dispatch_release(done);
+}
+
+static void
+search_stop(void)
+{
+  @autoreleasepool {
+    search_clear(true);
+  }
+}
+
+static void
+search_start(void)
+{
+  if (!CSSearchableIndex.isIndexingAvailable)
+    return;
+
+  search_items = [[NSMutableDictionary alloc] init];
+  search_clear(false);
+  g_timeout_add_seconds(SEARCH_UPDATE_INTERVAL_S, search_update_cb, nullptr);
+  atexit(search_stop);
+}
+
 /* Cocoa */
 
 @interface GnomeTerminalDelegate : NSObject <NSApplicationDelegate>
@@ -1242,6 +1366,26 @@ terminal_macos_add_proxy_env(void (*set_env)(GHashTable*, char const*, char*),
 {
   for (NSURL* url in urls)
     new_terminal_for_url(url, false);
+}
+
+/* A terminal was chosen in Spotlight */
+- (BOOL)application:(NSApplication*)application
+  continueUserActivity:(NSUserActivity*)activity
+    restorationHandler:(void (^)(NSArray<id<NSUserActivityRestoring>>*))handler
+{
+  if (![activity.activityType isEqualToString:CSSearchableItemActionType])
+    return NO;
+
+  NSString* uuid = activity.userInfo[CSSearchableItemActivityIdentifier];
+  auto const screen = uuid ? terminal_app_get_screen_by_uuid(terminal_app_get(), uuid.UTF8String) : nullptr;
+  auto const toplevel = screen ? gtk_widget_get_toplevel(GTK_WIDGET(screen)) : nullptr;
+  if (!toplevel || !TERMINAL_IS_WINDOW(toplevel))
+    return NO;
+
+  terminal_window_switch_screen(TERMINAL_WINDOW(toplevel), screen);
+  gtk_window_present(GTK_WINDOW(toplevel));
+  [NSApp activateIgnoringOtherApps:YES];
+  return YES;
 }
 
 - (NSMenu*)applicationDockMenu:(NSApplication*)sender
@@ -1327,6 +1471,17 @@ terminal_macos_add_proxy_env(void (*set_env)(GHashTable*, char const*, char*),
 @end
 
 void
+terminal_macos_set_window_menu(char const* title)
+{
+  /* GTK only creates the menus in an idle handler */
+  auto const str = [@(title) retain];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSApp.windowsMenu = [NSApp.mainMenu itemWithTitle:str].submenu;
+    [str release];
+  });
+}
+
+void
 terminal_macos_server_setup_app(GApplication* app)
 {
   @autoreleasepool {
@@ -1336,6 +1491,8 @@ terminal_macos_server_setup_app(GApplication* app)
 
     /* These belong to GNOME Terminal's own tabs */
     NSWindow.allowsAutomaticWindowTabbing = NO;
+
+    search_start();
 
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         /* No press-and-hold accent popup: keys must repeat */

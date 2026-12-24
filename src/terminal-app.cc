@@ -753,7 +753,19 @@ terminal_app_create_native_menubar (TerminalApp *app)
                                        "set-profile-section", &app->native_menubar_set_profile_section,
                                        nullptr);
   terminal_app_update_profile_menus (app);
+
+  /* The Window menu that all macOS apps have, before Help */
+  gs_unref_object auto menu = g_menu_new ();
+  g_menu_append (menu, _("Minimize"), "win.minimize");
+  g_menu_append (menu, _("Maximize"), "win.maximize");
+  g_menu_insert_submenu (G_MENU (app->native_menubar),
+                         g_menu_model_get_n_items (app->native_menubar) - 1,
+                         _("Window"), G_MENU_MODEL (menu));
+  char const* const accels[] = { "<Primary>m", nullptr };
+  gtk_application_set_accels_for_action (GTK_APPLICATION (app), "win.minimize", accels);
+
   gtk_application_set_menubar (GTK_APPLICATION (app), app->native_menubar);
+  terminal_macos_set_window_menu (_("Window"));
 }
 #endif
 

@@ -391,7 +391,7 @@ schemas_dep   = dependency('gsettings-desktop-schemas',
 uuid_dep      = dependency('uuid')
 
 if host_machine.system() == 'darwin'
-  macos_dep = dependency('appleframeworks', modules: ['Cocoa', 'SystemConfiguration', 'UniformTypeIdentifiers'])
+  macos_dep = dependency('appleframeworks', modules: ['Cocoa', 'CoreSpotlight', 'SystemConfiguration', 'UniformTypeIdentifiers'])
 else
   macos_dep = dependency('', required: false)
 endif
