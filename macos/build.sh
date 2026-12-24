@@ -82,7 +82,9 @@ if [ "$install" = yes ]; then
   man=${bin%/*}/share/man/man1
   mkdir -p "$man"
   ln -sf "$dir/$APP_NAME.app/Contents/Resources/share/man/man1/gnome-terminal.1" "$man/gnome-terminal.1"
-  # Makes Finder and the Services menu notice it
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dir/$APP_NAME.app"
+  # Makes Finder and the Services menu notice it, but not the one in the build directory
+  lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  "$lsregister" -u "$APP" >/dev/null 2>&1 || true
+  "$lsregister" -f "$dir/$APP_NAME.app"
   say "Installed $dir/$APP_NAME.app and $bin/gnome-terminal"
 fi
