@@ -1,0 +1,265 @@
+From 1c14dd2afa89d7d4e3f91a3f17beac72e5ad3a27 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:29:14 +0400
+Subject: [PATCH] quartz: Let the application say which part of a screen
+ windows should use
+
+Other programs can have panels that macOS doesn't know about. Windows that
+something else made fill this area are maximized, and they get their earlier
+frame back when they are restored. Without an animation, nothing ended the
+transition to the maximized state, so later changes of the frame were ignored.
+---
+ gdk/quartz/GdkQuartzNSWindow.c      | 99 +++++++++++++++++++++++++----
+ gdk/quartz/GdkQuartzNSWindow.h      |  3 +
+ gdk/quartz/gdkmonitor-quartz.c      |  3 +-
+ gdk/quartz/gdkquartz-cocoa-access.h | 10 +++
+ 4 files changed, 102 insertions(+), 13 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index d17f0b0..7c0176c 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -298,11 +298,14 @@
+     case NSLeftMouseUp:
+     {
+       double time = ((double)[event timestamp]) * 1000.0;
++      BOOL changed = inManualMove || inManualResize;
+ 
+       _gdk_quartz_events_break_all_grabs (time);
+       inManualMove = NO;
+       inManualResize = NO;
+       inMove = NO;
++      if (changed)
++        [self updateTiled:NO];
+       break;
+     }
+ 
+@@ -378,10 +381,46 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_event_queue_append (gdk_display_get_default (), event);
+ }
+ 
+-/* Windows that fill a half or a quarter of the screen are tiled. Usually that
+- * is because an application arranged them, but there is no way to find out.
++static GdkQuartzWorkareaFunc workarea_func;
++
++void
++gdk_quartz_set_workarea_func (GdkQuartzWorkareaFunc func)
++{
++  workarea_func = func;
++}
++
++NSRect
++gdk_quartz_get_workarea (NSScreen *screen)
++{
++  return workarea_func ? workarea_func (screen) : [screen visibleFrame];
++}
++
++/* Remembers where the window was before something else changed its frame. That
++ * can take several steps in a row, the ones in between don't count.
++ */
++-(void)updateNormalFrame
++{
++  const gint64 now = g_get_monotonic_time ();
++  GdkWindow *window = [[self contentView] gdkWindow];
++  const GdkWindowState special = (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN |
++                                  GDK_WINDOW_STATE_TILED);
++
++  if (NSEqualRects (lastFrame, [self frame]))
++    return;
++
++  if (NSIsEmptyRect (lastNormalFrame) ||
++      (now - lastFrameTime > G_USEC_PER_SEC / 2 && !(gdk_window_get_state (window) & special)))
++    lastNormalFrame = NSIsEmptyRect (lastFrame) ? [self frame] : lastFrame;
++
++  lastFrame = [self frame];
++  lastFrameTime = now;
++}
++
++/* Windows that fill a half or a quarter of the screen are tiled, and the ones
++ * that fill all of it are maximized. Usually that is because an application
++ * arranged them, but there is no way to find out.
+  */
+--(void)updateTiled
++-(void)updateTiled:(BOOL)canMaximize
+ {
+   GdkWindow *window = [[self contentView] gdkWindow];
+   GdkWindowState old_state = gdk_window_get_state (window) & GDK_WINDOW_STATE_TILED;
+@@ -393,7 +432,7 @@ synthesize_configure_event(GdkWindow *window)
+ 
+   if (screen && !(gdk_window_get_state (window) & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)))
+     {
+-      NSRect area = [screen visibleFrame];
++      NSRect area = gdk_quartz_get_workarea (screen);
+       NSRect frame = [self frame];
+       const double tolerance = 2;
+       gboolean left = fabs (NSMinX (frame) - NSMinX (area)) <= tolerance;
+@@ -401,6 +440,15 @@ synthesize_configure_event(GdkWindow *window)
+       gboolean bottom = fabs (NSMinY (frame) - NSMinY (area)) <= tolerance;
+       gboolean top = fabs (NSMaxY (frame) - NSMaxY (area)) <= tolerance;
+ 
++      if (top && bottom && left && right &&
++          canMaximize && [self isVisible] && !inMaximizeTransition)
++        {
++          lastUnmaximizedFrame = lastNormalFrame;
++          lastMaximizedFrame = frame;
++          gdk_synthesize_window_state (window, old_state, GDK_WINDOW_STATE_MAXIMIZED);
++          return;
++        }
++
+       if ((top && bottom && (left || right)) ||
+           (left && right && (top || bottom)) ||
+           ((top || bottom) && (left || right) &&
+@@ -429,7 +477,8 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_quartz_window_update_position (window);
+   synthesize_configure_event(window);
+ 
+-  [self updateTiled];
++  [self updateNormalFrame];
++  [self updateTiled:!inManualMove && !inManualResize];
+   [self updateResizeBorder];
+   [self checkSendEnterNotify];
+ }
+@@ -468,7 +517,8 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_window_update_size (window);
+   synthesize_configure_event (window);
+ 
+-  [self updateTiled];
++  [self updateNormalFrame];
++  [self updateTiled:!inManualMove && !inManualResize];
+   [self updateResizeBorder];
+   [self checkSendEnterNotify];
+ }
+@@ -652,7 +702,7 @@ synthesize_configure_event(GdkWindow *window)
+   GdkWindowImplQuartz *impl = GDK_WINDOW_IMPL_QUARTZ (window->impl);
+   NSPoint currentLocation;
+   NSPoint newOrigin;
+-  NSRect screenFrame = [[NSScreen mainScreen] visibleFrame];
++  NSRect screenFrame = [([self screen] ?: [NSScreen mainScreen]) visibleFrame];
+   NSRect windowFrame = [self frame];
+ 
+   if (!inManualMove)
+@@ -784,6 +834,7 @@ synthesize_configure_event(GdkWindow *window)
+ -(void)endManualResize
+ {
+   inManualResize = NO;
++  [self updateTiled:NO];
+ }
+ 
+ -(void)setResizeBorder:(gint)border corner:(gint)corner edges:(guint)edges
+@@ -1198,14 +1249,38 @@ typedef enum
+ - (NSRect)windowWillUseStandardFrame:(NSWindow *)nsWindow
+                         defaultFrame:(NSRect)newFrame
+ {
+-  NSRect screenFrame = [[self screen] visibleFrame];
++  NSRect area = gdk_quartz_get_workarea ([self screen]);
+   GdkWindow *window = [[self contentView] gdkWindow];
+   gboolean maximized = gdk_window_get_state (window) & GDK_WINDOW_STATE_MAXIMIZED;
++  NSRect frame = lastUnmaximizedFrame;
+ 
+   if (!maximized)
+-    return screenFrame;
+-  else
+-    return lastUnmaximizedFrame;
++    return area;
++
++  /* It has been moved to another screen in the meantime */
++  if (!NSPointInRect (NSMakePoint (NSMidX (frame), NSMidY (frame)), [[self screen] frame]))
++    {
++      frame.size.width = MIN (NSWidth (frame), NSWidth (area));
++      frame.size.height = MIN (NSHeight (frame), NSHeight (area));
++      frame.origin.x = NSMinX (area) + floor ((NSWidth (area) - NSWidth (frame)) / 2);
++      frame.origin.y = NSMinY (area) + floor ((NSHeight (area) - NSHeight (frame)) / 2);
++    }
++  return frame;
++}
++
++- (void)zoom:(id)sender
++{
++  GdkWindow *window = [[self contentView] gdkWindow];
++
++  [super zoom:sender];
++
++  /* There is no live resize that ends if it isn't animated */
++  if ([self animationResizeTime:[self frame]] <= 0)
++    {
++      inMaximizeTransition = NO;
++      if (gdk_window_get_state (window) & GDK_WINDOW_STATE_MAXIMIZED)
++        lastMaximizedFrame = [self frame];
++    }
+ }
+ 
+ - (BOOL)windowShouldZoom:(NSWindow *)nsWindow
+@@ -1217,7 +1292,6 @@ typedef enum
+ 
+   if (maximized)
+     {
+-      lastMaximizedFrame = newFrame;
+       gdk_synthesize_window_state (window,
+                                    GDK_WINDOW_STATE_MAXIMIZED,
+                                    0);
+@@ -1225,6 +1299,7 @@ typedef enum
+   else
+     {
+       lastUnmaximizedFrame = [nsWindow frame];
++      lastMaximizedFrame = newFrame;
+       gdk_synthesize_window_state (window,
+                                    0,
+                                    GDK_WINDOW_STATE_MAXIMIZED);
+diff --git a/gdk/quartz/GdkQuartzNSWindow.h b/gdk/quartz/GdkQuartzNSWindow.h
+index 0d5d97b..61b9430 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.h
++++ b/gdk/quartz/GdkQuartzNSWindow.h
+@@ -38,6 +38,9 @@
+   NSRect  lastUnmaximizedFrame;
+   NSRect  lastMaximizedFrame;
+   NSRect  lastUnfullscreenFrame;
++  NSRect  lastFrame;
++  NSRect  lastNormalFrame;
++  gint64  lastFrameTime;
+   BOOL    inMaximizeTransition;
+ 
+   /* Resizing at the edges of windows without a system title bar */
+diff --git a/gdk/quartz/gdkmonitor-quartz.c b/gdk/quartz/gdkmonitor-quartz.c
+index 5d79a8e..371f51e 100644
+--- a/gdk/quartz/gdkmonitor-quartz.c
++++ b/gdk/quartz/gdkmonitor-quartz.c
+@@ -23,6 +23,7 @@
+ #include "gdkmonitor-quartz.h"
+ #include "gdkdisplay-quartz.h"
+ #include "gdkinternal-quartz.h"
++#include "gdkquartz-cocoa-access.h"
+ 
+ G_DEFINE_TYPE (GdkQuartzMonitor, gdk_quartz_monitor, GDK_TYPE_MONITOR)
+ 
+@@ -50,7 +51,7 @@ gdk_quartz_monitor_get_workarea (GdkMonitor   *monitor,
+     {
+       GdkQuartzDisplay *display =
+         GDK_QUARTZ_DISPLAY (gdk_monitor_get_display (monitor));
+-      NSRect rect = [screen visibleFrame];
++      NSRect rect = gdk_quartz_get_workarea (screen);
+       dest->x = (int)trunc (display->geometry.origin.x + rect.origin.x);
+       dest->y = (int)trunc (display->geometry.origin.y -
+                             rect.origin.y - rect.size.height);
+diff --git a/gdk/quartz/gdkquartz-cocoa-access.h b/gdk/quartz/gdkquartz-cocoa-access.h
+index aeb72bf..da628c0 100644
+--- a/gdk/quartz/gdkquartz-cocoa-access.h
++++ b/gdk/quartz/gdkquartz-cocoa-access.h
+@@ -39,5 +39,15 @@ GDK_AVAILABLE_IN_ALL
+ NSRect    gdk_quartz_window_constrain_frame         (GdkWindow     *window,
+                                                      NSRect         frame,
+                                                      GdkWindowEdge  edge);
++/* The part of a screen that windows should use, like for maximizing them.
++ * Without this function that is what macOS says, which doesn't know about the
++ * panels of other applications.
++ */
++typedef NSRect (*GdkQuartzWorkareaFunc) (NSScreen *screen);
++
++GDK_AVAILABLE_IN_ALL
++void      gdk_quartz_set_workarea_func              (GdkQuartzWorkareaFunc func);
++GDK_AVAILABLE_IN_ALL
++NSRect    gdk_quartz_get_workarea                   (NSScreen  *screen);
+ 
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+

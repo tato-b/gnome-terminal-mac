@@ -103,6 +103,7 @@ Sizes are in logical pixels.
 | Place of new windows | as in source | First free place, else in steps of 50 px, on the display with the pointer. Tested only that a second window is not on top of the first |
 | Dialogs | as in source | Attached dialogs are centered and the window behind is 30% darker |
 | Dragging an attached dialog moves its window | not tested | |
+| Maximize | as in source | Fills the work area, that is the screen without panels. For panels of other apps, that is what Rectangle is set to keep free. Full screen covers everything |
 | Dragging a window to an edge of the screen | differs | Done by macOS or by an app like Rectangle |
 | Bell | not tested | Yaru's sound with the volume for alerts. It loads, but nobody listened |
 | Reorder and detach tabs | same code | Reordering is tested, dragging a tab out of a window can't be simulated |

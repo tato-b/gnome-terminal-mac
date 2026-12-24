@@ -84,6 +84,79 @@ server_rect(NSRect rect)
   return CGRectMake(rect.origin.x, height - NSMaxY(rect), rect.size.width, rect.size.height);
 }
 
+/* The area for windows. macOS doesn't know about panels of other programs, but
+ * people who use one tell Rectangle how much space it needs. This is the same
+ * area as in adjustedVisibleFrame() in Rectangle 2.0.5, without what it only
+ * does for Stage Manager and for its own "todo" window. */
+
+static NSString* const rectangle_id = @"com.knollsoft.Rectangle";
+
+static NSDictionary*
+get_rectangle_settings(void)
+{
+  static NSDictionary* settings;
+  static gint64 last_time;
+  auto const now = g_get_monotonic_time();
+  if (last_time && now - last_time < G_USEC_PER_SEC / 2)
+    return settings;
+
+  [settings release];
+  settings = nil;
+  last_time = now;
+
+  // For the tests
+  if (auto const path = g_getenv("GNOME_TERMINAL_MACOS_RECTANGLE_SETTINGS")) {
+    settings = [[NSDictionary alloc] initWithContentsOfFile:@(path)];
+    return settings;
+  }
+
+  if (![NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:rectangle_id])
+    return nil;
+
+  CFPreferencesAppSynchronize(CFStringRef(rectangle_id));
+  auto const all = [NSMutableDictionary<NSString*, id> dictionary];
+  for (NSString* key in @[@"screenEdgeGapTop", @"screenEdgeGapBottom", @"screenEdgeGapLeft", @"screenEdgeGapRight",
+                          @"screenEdgeGapTopNotch", @"screenEdgeGapsOnMainScreenOnly", @"ignoreMenuBar"]) {
+    auto const value = [(id)CFPreferencesCopyAppValue(CFStringRef(key), CFStringRef(rectangle_id)) autorelease];
+    if (value)
+      all[key] = value;
+  }
+  settings = [all copy];
+  return settings;
+}
+
+static NSRect
+get_workarea(NSScreen* screen)
+{
+  @autoreleasepool {
+    auto area = screen.visibleFrame;
+    auto const settings = get_rectangle_settings();
+    auto const number = [&](NSString* key, double fallback) {
+      id const value = settings[key];
+      return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+    };
+
+    auto const notch = screen.safeAreaInsets.top;
+    if (number(@"ignoreMenuBar", 0) == 1)
+      area.size.height = std::max(NSMaxY(area), NSMaxY(screen.frame) - notch) - NSMinY(area);
+
+    // The first screen is the one with the menu bar, not the one with the focus
+    if (number(@"screenEdgeGapsOnMainScreenOnly", 0) != 0 && ![screen isEqual:NSScreen.screens.firstObject])
+      return area;
+
+    auto const left = number(@"screenEdgeGapLeft", 0), right = number(@"screenEdgeGapRight", 0);
+    auto const bottom = number(@"screenEdgeGapBottom", 0);
+    auto top = number(@"screenEdgeGapTop", 0);
+    if (auto const gap = number(@"screenEdgeGapTopNotch", -1); notch != 0 && gap >= 0)
+      top = gap;
+
+    auto const result = NSMakeRect(NSMinX(area) + left, NSMinY(area) + bottom,
+                                   NSWidth(area) - left - right, NSHeight(area) - top - bottom);
+    // Nonsense in the settings must not make windows unusable
+    return NSWidth(result) >= NSWidth(area) / 4 && NSHeight(result) >= NSHeight(area) / 4 ? result : area;
+  }
+}
+
 /* Shows the window as if its frame was @rect, without changing the frame */
 static void
 show_window_at(NSWindow* window,
@@ -871,7 +944,7 @@ place_window(NSWindow* window)
   }
 
   auto const rect = server_rect(window.frame);
-  auto const place = find_place(rect, server_rect(screen.visibleFrame), others);
+  auto const place = find_place(rect, server_rect(gdk_quartz_get_workarea(screen)), others);
   auto const height = NSMaxY(NSScreen.screens.firstObject.frame);
   [window setFrameOrigin:NSMakePoint(place.x, height - place.y - rect.size.height)];
 }
@@ -1234,7 +1307,13 @@ monitor_cb(GtkMenuItem* item,
     return;
 
   // Keeps its relative position
-  auto const from = nswindow.screen.visibleFrame, to = NSScreen.screens[index].visibleFrame;
+  auto const from = gdk_quartz_get_workarea(nswindow.screen);
+  auto const to = gdk_quartz_get_workarea(NSScreen.screens[index]);
+  if (gtk_window_is_maximized(window)) {
+    [nswindow setFrame:to display:YES];
+    return;
+  }
+
   auto frame = nswindow.frame;
   auto place = [](double position, double size, double old_start, double old_size, double start, double new_size) {
     auto const space = old_size - size;
@@ -1414,6 +1493,7 @@ terminal_macos_window_init(void)
                                window_state_hook, nullptr, nullptr);
 
     gdk_quartz_set_window_menu_func(show_window_menu);
+    gdk_quartz_set_workarea_func(get_workarea);
 
     gs_free char* path = g_build_filename(terminal_macos_get_datadir(), "sounds", "bell.caf", nullptr);
     auto const url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];

@@ -91,6 +91,7 @@ Tested:
 | Right-to-left text, Arabic shaping | works | no | VTE is built with FriBidi |
 | Scrollback, with keys and the mouse wheel | works | auto | Smooth scrolling with a trackpad was not tried |
 | Rewrap on resize | works | auto | |
+| Maximize next to a panel of another app | works | auto | macOS only knows about the menu bar and the Dock. If [Rectangle](https://rectangleapp.com) is installed, its gaps at the edges of the screen are left free, on each display and without a restart, so the result is the same as with Maximize in Rectangle. It counts as maximized whichever did it. Not taken over: the space for Stage Manager and "todo" windows, and gaps between windows |
 | Resizing at the edges and corners | works | auto | With the real pointer, see `resize_edges`. macOS only does it from the inside of windows like these, and its way needs events that GTK handles itself, so GTK does the resizing |
 | Copy, Copy as HTML, Paste, Paste as Filenames | works | auto | HTML needed a VTE patch. Paste as Filenames was not tried |
 | Bracketed paste | works | auto | |
@@ -214,11 +215,18 @@ whose checksums are in `macos/deps.sh`.
 | gtk 0007 | Hooks for the window menu and the bell; tiled windows; states of windows that stay above or below; menus with the shadow of the theme |
 | gtk 0008 | Names of keys as text |
 | gtk 0009 | Resizing at the edges, from an invisible border around the window that is as wide as on Ubuntu, in steps of character cells |
+| gtk 0010 | Work area from the application; windows that something else maximized count as maximized |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
 
 ## Known limitations
 
+- If a command prints something within milliseconds after its window opens, like
+  `gnome-terminal -- sh -c 'echo x; sleep 9'`, that output is sometimes lost. Not yet
+  understood. Shells take longer to start. Because of this, the tests `command_line`
+  and `exit_actions` fail now and then.
+- Panels of other apps that stay on top in full screen cover a part of the terminal
+  there. Full screen always uses the whole screen.
 - **Screen readers.** GTK 3 has no accessibility support on macOS, so VoiceOver
   can't read what is in the windows. This is true for all GTK 3 apps.
 - **Privacy permissions.** Programs in the terminal ask for access to folders,

@@ -770,11 +770,28 @@ run_command (const char *line)
     if (height <= 1) height *= area.size.height;
     [w setFrame:NSMakeRect (NSMinX (area) + atof (argv[2]), NSMaxY (area) - atof (argv[3]) - height, width, height) display:YES];
     g_string_append (out, "OK\n");
-  } else if (!strcmp (c, "area")) {
-    NSScreen *screen = NSScreen.screens[0];
-    NSRect area = screen.visibleFrame;
-    g_string_append_printf (out, "%g %g %g %g %g\n", screen.frame.size.height, area.origin.x, area.origin.y,
-                            area.size.width, area.size.height);
+  } else if (!strcmp (c, "screens")) {
+    /* Frame, what macOS leaves to windows, what we use of that, and the notch */
+    for (NSScreen *s in NSScreen.screens) {
+      NSRect rects[] = { s.frame, s.visibleFrame, gdk_quartz_get_workarea (s) };
+      for (int i = 0; i < 3; i++)
+        g_string_append_printf (out, "%g %g %g %g ", rects[i].origin.x, rects[i].origin.y,
+                                rects[i].size.width, rects[i].size.height);
+      g_string_append_printf (out, "%g\n", s.safeAreaInsets.top);
+    }
+  } else if (!strcmp (c, "arrange") && argc == 6) {
+    /* In the steps that other apps use, which can only set the size or the position */
+    NEED_TOP;
+    NSWindow *w = native_window (top);
+    NSRect f = NSMakeRect (atof (argv[2]), atof (argv[3]), atof (argv[4]), atof (argv[5]));
+    for (int i = 0; i < 3; i++) {
+      NSRect now = w.frame;
+      if (i == 1)
+        [w setFrameOrigin:NSMakePoint (f.origin.x, NSMaxY (f) - now.size.height)];
+      else
+        [w setFrame:NSMakeRect (now.origin.x, NSMaxY (now) - f.size.height, f.size.width, f.size.height) display:YES];
+    }
+    g_string_append (out, "OK\n");
   } else if (!strcmp (c, "shadow") && argc == 2) {
     NEED_TOP;
     NSDictionary *params = [native_window (top) valueForKey:@"shadowParameters"];

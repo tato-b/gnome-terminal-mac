@@ -129,8 +129,8 @@ def resize_edges_real():
 
 def server_area():
     """What macOS leaves for windows on the main display, from its top left corner"""
-    top, x, y, w, h = [float(v) for v in ctl('area').split()]
-    return x, top - y - h, w, h
+    full, (x, y, w, h) = screens()[0][:2]
+    return x, full[3] - y - h, w, h
 
 
 def screens_top():
@@ -1139,6 +1139,91 @@ def ubuntu_theme():
     check(Picture(f)[0, 0][3] == 255, 'square when tiled')
     ctl('frame', active(), 100, 100, 700, 500)
     wait(lambda: 'DensityActive=0.58\n' in ctl('shadow', active()), 'shadow after tiling')
+
+
+def area_like_rectangle(screen, first, s):
+    """The same as in Rectangle's ScreenDetection.swift"""
+    x, y, w, h = screen[1]
+    if s.get('screenEdgeGapsOnMainScreenOnly') and not first:
+        return x, y, w, h
+    left, right = s.get('screenEdgeGapLeft', 0), s.get('screenEdgeGapRight', 0)
+    top, bottom = s.get('screenEdgeGapTop', 0), s.get('screenEdgeGapBottom', 0)
+    if screen[3] and s.get('screenEdgeGapTopNotch', -1) >= 0:
+        top = s['screenEdgeGapTopNotch']
+    return x + left, y + bottom, w - left - right, h - top - bottom
+
+
+@test
+def work_area():
+    """Maximized windows leave the space that Rectangle keeps free"""
+    reset()
+    n = active()
+    check([s[2] for s in screens()] == [s[1] for s in screens()], 'the whole area without settings')
+    for s in (dict(screenEdgeGapBottom=40),
+              dict(screenEdgeGapBottom=40, screenEdgeGapTop=10, screenEdgeGapLeft=20, screenEdgeGapRight=30),
+              dict(screenEdgeGapTop=10, screenEdgeGapTopNotch=0),
+              dict(screenEdgeGapTop=10, screenEdgeGapTopNotch=5.5, screenEdgeGapBottom=40),
+              dict(screenEdgeGapBottom=40, screenEdgeGapsOnMainScreenOnly=True)):
+        set_rectangle(**s)
+        for i, screen in enumerate(screens()):
+            check(screen[2] == area_like_rectangle(screen, i == 0, s), f'{s}: {screen}')
+    set_rectangle(screenEdgeGapBottom=5000)
+    check([s[2] for s in screens()] == [s[1] for s in screens()], 'nonsense is ignored')
+
+    set_rectangle(screenEdgeGapBottom=40)
+
+    def zoomed(value, area, old, what):
+        wait(lambda: terms()[0]['zoomed'] == value and frame(n) == (area if value else old),
+             f'{what}: {terms()[0]}, not {area if value else old}', 3)
+        time.sleep(0.6)
+
+    for full, _, area, _ in screens():
+        old = (area[0] + 100, area[1] + 100, 814, 577)
+        ctl('arrange', n, *old)
+        time.sleep(0.7)
+
+        # Maximized by us
+        header = next(w for w in widgets(n) if w.type == 'TerminalHeaderbar')
+        for name, toggle in (('double click', lambda: header.click(clicks=2)),
+                             ('button', lambda: title_buttons()['maximize'].click()),
+                             ('menu', lambda: menu('Window', 'Maximize'))):
+            for value in True, False:
+                toggle()
+                zoomed(value, area, old, name)
+
+        # By another app, and restored by us
+        ctl('arrange', n, *area)
+        zoomed(True, area, old, 'arranged')
+        menu('Window', 'Maximize')
+        zoomed(False, area, old, 'restored after another app')
+
+        # The other way around
+        menu('Window', 'Maximize')
+        zoomed(True, area, old, 'maximize')
+        ctl('arrange', n, *old)
+        zoomed(False, area, old, 'restored by another app')
+
+        # Halves, above the gap
+        half = (area[0], area[1], area[2] / 2, area[3])
+        ctl('arrange', n, *half)
+        wait(lambda: 'DensityActive=0\n' in ctl('shadow', n) and frame(n) == half, 'tiled')
+        check(not terms()[0]['zoomed'], 'a half is not maximized')
+        time.sleep(0.6)
+        ctl('arrange', n, *old)
+        time.sleep(0.6)
+
+    # A new gap applies to the next time, and a maximized window can go to another display
+    set_rectangle(screenEdgeGapBottom=70)
+    menu('Window', 'Maximize')
+    wait(lambda: terms()[0]['zoomed'], 'maximize')
+    for screen in reversed(screens()):
+        ctl('arrange', n, *screen[2])
+        wait(lambda: terms()[0]['zoomed'] and frame(n) == screen[2], 'maximized on another display', 3)
+        time.sleep(0.6)
+
+    gt('--maximize')
+    areas = [s[2] for s in screens()]
+    wait(lambda: len([w for w in terms() if w['zoomed'] and frame(w['n']) in areas]) == 2, '--maximize')
 
 
 @test

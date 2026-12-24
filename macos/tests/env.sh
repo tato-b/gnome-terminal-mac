@@ -33,6 +33,9 @@ export GNOME_TERMINAL_MACOS_RUNTIME_DIR=${GT_TEST_RUN:-$T/run}
 export GT_TEST_SOCKET_DIR=$GNOME_TERMINAL_MACOS_RUNTIME_DIR
 export XDG_CONFIG_HOME=$T/config
 export GTK_MODULES=$module
+# Instead of the settings of the real Rectangle. If the file doesn't exist, there are none
+export GNOME_TERMINAL_MACOS_RECTANGLE_SETTINGS=${GT_TEST_RECTANGLE-$T/rectangle.plist}
+[ -n "$GNOME_TERMINAL_MACOS_RECTANGLE_SETTINGS" ] || unset GNOME_TERMINAL_MACOS_RECTANGLE_SETTINGS
 # The shells in the tests are the real ones, keep their history clean
 export HISTFILE=/dev/null
 

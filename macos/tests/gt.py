@@ -9,6 +9,7 @@ is a private one.
 """
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -343,6 +344,26 @@ def stop():
     wait(lambda: not running(), 'server exit', 15)
 
 
+def frame(n):
+    return next((w['x'], w['y'], w['w'], w['h']) for w in windows() if w['n'] == n)
+
+
+def screens():
+    """(frame, visible frame, work area, notch) of each display"""
+    res = []
+    for line in ctl('screens').splitlines():
+        v = [float(x) for x in line.split()]
+        res.append((tuple(v[0:4]), tuple(v[4:8]), tuple(v[8:12]), v[12]))
+    return res
+
+
+def set_rectangle(**settings):
+    """Settings of Rectangle, but not the real ones"""
+    with open(f'{T}/rectangle.plist', 'wb') as f:
+        plistlib.dump(settings, f)
+    time.sleep(0.6)
+
+
 def pointer(n, *commands):
     """Uses the real pointer or accessibility, see pointer.m. Only if the user doesn't."""
     if os.environ.get('GT_TEST_POINTER') == '0':
@@ -365,7 +386,7 @@ def pointer(n, *commands):
 def reset(**kw):
     """One new window with default settings"""
     stop()
-    for f in [CONFIG]:
+    for f in CONFIG, f'{T}/rectangle.plist':
         if os.path.exists(f):
             os.unlink(f)
     gsettings('set', SCHEMA, 'always-check-default-terminal', 'false')
