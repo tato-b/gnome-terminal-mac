@@ -19,5 +19,15 @@ export LIBRARY_PATH="$BREW/lib"
 export XML_CATALOG_FILES="$BREW/etc/xml/catalog"
 unset CFLAGS CXXFLAGS LDFLAGS OBJCFLAGS OBJCXXFLAGS
 
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+# Starting an app registers it. While two apps with the same ID are registered,
+# Spotlight rejects what both of them send, so the one in the build directory
+# must not stay registered next to the installed one.
+unregister_build() {
+  "$lsregister" -u "$WORK/$APP_NAME.app/Contents/Helpers/GNOME Terminal Preferences.app" >/dev/null 2>&1 || true
+  "$lsregister" -u "$WORK/$APP_NAME.app" >/dev/null 2>&1 || true
+}
+
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }

@@ -1,0 +1,130 @@
+# Look and behavior compared with Ubuntu 24.04
+
+The goal is a window that can't be told from the terminal of a stock Ubuntu 24.04
+session (GNOME 46, Wayland, GNOME Terminal 3.52.0). The code here is 3.60.0; its
+header bar, tab, menu and dialog files are the same as in 3.52.0, except where noted.
+
+**Sources**
+
+| | |
+| --- | --- |
+| Theme | `yaru-theme-gtk`, `-icon`, `-sound`, `-gnome-shell` 24.04.2-0ubuntu1. The app has the GTK theme of that package itself, unchanged |
+| Fonts | `fonts-ubuntu` 0.869+git20240321-0ubuntu1 |
+| Settings | `10_ubuntu-settings.gschema.override` in `ubuntu-settings` 24.04.3 |
+| Window manager | Sources of `gnome-shell` 46.0-0ubuntu5 (`js/ui/windowManager.js`, `windowMenu.js`) and `mutter` 46.0-1ubuntu9 (`src/core/place.c`, `constraints.c`) |
+| Terminal | Sources of `gnome-terminal` 3.52.0-1ubuntu2 with Ubuntu's patches |
+| Screenshots | [A] <https://askubuntu.com/q/1520952> (terminal), [B] <https://askubuntu.com/q/1511736> (Preferences, light), [C] <https://bugs.launchpad.net/bugs/2064695> (24.04 with the Cinnamon desktop), [D] <https://askubuntu.com/q/1531120> (another GTK 3 app) |
+
+There was no screenshot of a 24.04 terminal with several tabs. The values for tabs
+are from the theme. B shows the tabs of Preferences, which have the same style;
+shape, active tab and label were compared with those.
+
+**States**
+
+| | |
+| --- | --- |
+| same | Compared with a screenshot of Ubuntu 24.04, and equal |
+| as in source | The value or rule is from Ubuntu's source, and was measured or tested here. No screenshot shows it |
+| same code | Ubuntu's own theme file or upstream's code does it. It was looked at here, but not measured, and no screenshot shows it |
+| differs, not tested | With the reason |
+
+## Tabs and corners
+
+Sizes are in logical pixels.
+
+| | Ubuntu 24.04 | Here | |
+| --- | --- | --- | --- |
+| Shape of tabs | Rectangles without a background. **Not rounded** | Same | same |
+| Corner radius of tabs | 0 | 0 | as in source |
+| Active tab | Line of 3 px at the bottom, `#E95420` | 3 px, `#E95420` | same |
+| Tab under the pointer | Line of 3 px, `#181818` (dark), `#C7C7C7` (light) | Same, seen in dark | same code |
+| Tab in a window without focus | No line below other tabs, gray label | Same | same code |
+| Height of the tab bar | 41 (30 + 3 + 4 padding, borders) | 41 | as in source |
+| Width | All equal, filling the bar | 3 tabs in 814: 244 each | as in source |
+| Space between tabs | 4 + 4 margin, 1 + 1 border | 10 | as in source |
+| Padding | 3 / 12 / 4 / 12 | Same | same code |
+| Close button | 20 × 20 icon, flat, 30% gray until the pointer is on it, at the right | Same | same code |
+| Label | Ubuntu Sans 11, regular, centered | Same | same |
+| Tab while dragged | Follows the pointer, others move aside at once | Same | same code |
+| Window corners at the top | 12 | 12 | as in source |
+| Window corners at the bottom | **0, they are square** | 0 | as in source |
+| Corners when maximized or tiled | 0 | 0 | as in source |
+| Height of the header bar | 47 with its border | 47 | as in source |
+| Default size | 80 × 24 characters | 80 × 24. 814 × 577 with Ubuntu Mono 14 | as in source |
+
+## Window
+
+| | State | Notes |
+| --- | --- | --- |
+| Header bar: buttons, order, icons, colors | same | Compared with A pixel by pixel: the right end, 200 × 39 pixels, differs by 0.04 of 255 on average |
+| Minimize, maximize, close at the right, no traffic lights | same | |
+| Title font | same | Ubuntu Sans 11 bold |
+| Shadow | same | Drawn by macOS with other parameters. Within 2% of what the theme results in, and of B within 4% |
+| Outline of 1 px | same code | On a display with a scale of 1 it was not tried |
+| Without focus | same code | Smaller shadow, gray buttons and title |
+| Tiled | as in source | Square, only the outline. Windows that fill a half or a quarter of the screen count as tiled, whatever moved them there |
+| Maximized | as in source | Square, no shadow |
+| Native frame instead of a header bar | same code | With `headerbar` turned off GTK draws the title bar, as on Wayland |
+| Pointer shapes at the edges | differs | Those of macOS. The pointer theme belongs to the desktop, not to the app |
+
+## Content
+
+| | State | Notes |
+| --- | --- | --- |
+| Terminal colors | differs | On purpose: Adwaita dark. Ubuntu's purple is in Preferences › Colors |
+| Terminal font | differs | On purpose: Ubuntu Mono 14, as set for this port. Ubuntu Sans Mono 13, Ubuntu's default, is in the app and can be selected |
+| Padding around the text, scroll bar | same | Always visible at the right, not an overlay. That is so in 24.04 |
+| Menu bar in the window | as in source | Off |
+| "Set as default terminal" bar | as in source | It does not appear on a stock Ubuntu |
+| Menu of the header bar | same code | |
+| Context menus | same code | |
+| Menu bar, find, close confirmation, About | same code | |
+| Preferences | same | Compared with B. Light or dark with the system, while terminal windows are always dark, as Ubuntu sets it. B also has a minimize button: its version is older than January 2024, when the window became modal |
+| Preferences: Option key as Alt, more color schemes | differs | Has no counterpart on Linux, or is from 3.60 |
+| Names of keys | same code | `Shift+Ctrl+T`. The command key is `⌘` |
+| Switches, tooltips, focus rings, accent color | same code | A tooltip could not be captured, as they are hidden while another app is active |
+| Icon | differs | Yaru's. macOS puts icons of other shapes on a gray plate and offers no way around that, except changing it whenever the app starts |
+| Save and print | differs | Saving uses GTK's dialog. Printing uses the dialog of macOS, since that has the printers |
+| Menu bar at the top of the screen | differs | macOS always has one |
+
+## Behavior
+
+| | State | Notes |
+| --- | --- | --- |
+| Double click on the header bar | as in source | Maximizes and restores |
+| Middle click | not tested | Lowers the window and gives the focus to the next one. The tests keep their windows behind all others, so the order of windows is not the real one there |
+| Right click: window menu | same code | Items, order, look, and light or dark with the system from GNOME Shell. No picture to compare it with |
+| Window menu: Move, Resize | same code | With the arrow keys or the pointer, Return, Escape. Tested with the keys |
+| Window menu: Always on Visible Workspace, Move to Monitor | not tested | They would have moved windows on the screen in use |
+| Window menu: Move to Workspace | differs | Missing. macOS lets only its own apps move windows between spaces |
+| Window menu: Take Screenshot | not tested | It would have replaced the clipboard. Goes to the clipboard and to Pictures/Screenshots |
+| Place of new windows | as in source | First free place, else in steps of 50 px, on the display with the pointer. Tested only that a second window is not on top of the first |
+| Dialogs | as in source | Attached dialogs are centered and the window behind is 30% darker |
+| Dragging an attached dialog moves its window | not tested | |
+| Dragging a window to an edge of the screen | differs | Done by macOS or by an app like Rectangle |
+| Bell | not tested | Yaru's sound with the volume for alerts. It loads, but nobody listened |
+| Reorder and detach tabs | same code | Reordering is tested, dragging a tab out of a window can't be simulated |
+
+## Animations
+
+Durations and curves are set to the values in GNOME Shell. Recordings from the
+window server show the course, start and end of each (`window_animations` in the
+tests); the durations themselves are not measured by a test. All of them are off with *Reduce
+motion* in System Settings, which was not switched to try that.
+
+| | GNOME Shell 46 | State | Notes |
+| --- | --- | --- | --- |
+| Open | 150 ms, ease-out-expo, grows from the bottom center, fades in | as in source | |
+| Close | 150 ms, ease-out-quad, shrinks to 80%, fades out | as in source | |
+| Maximize, restore | 250 ms, ease-out-quad, old and new contents blend | as in source | |
+| Tile | Like maximize | differs | Other apps move the window, in their own way |
+| Minimize, unminimize | 400 ms, ease-out-expo, to the icon in the dock | differs | To the middle of the Dock, which doesn't tell where icons are. The effect of macOS is hidden. Clicking on the window in the Dock was not tried |
+| Dialog open, close | 100 ms, ease-out-quad, height from or to 0 | same code | |
+| Darker window behind a dialog | 500 ms, back in 250 ms | same code | Start and end are tested, not the time |
+| Full screen | 250 ms like maximize | differs | macOS animates the change of the space |
+| Popovers, buttons, switches, scroll bars, tabs | | same code | GTK and the theme |
+
+## Newer versions
+
+Ubuntu releases after 24.04 were not checked. In GNOME Terminal 3.60 the mark of
+the default profile is another icon; here it is the one of 24.04.

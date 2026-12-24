@@ -33,7 +33,7 @@ def unicode_and_colors():
 def resize():
     """Resizing the window changes the size of the terminal"""
     n = active()
-    ctl('resize', n, 1000, 700)
+    ctl('resize', n, 1100, 760)
     run('clear; echo size $(tput cols)x$(tput lines)', r'^size 1\d\dx3\d$')
     menu('Terminal', '1. 80×24')
     time.sleep(0.6)
@@ -955,10 +955,20 @@ def shortcut_settings():
     wait(lambda: ntabs() == 2, 'the new one works')
 
 
+def registered_apps():
+    """The apps with our ID that macOS knows"""
+    out = subprocess.run(['/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework'
+                          '/Support/lsregister', '-dump'], capture_output=True, text=True, errors='replace').stdout
+    return re.findall(r'^path: +(/.*/GNOME Terminal\.app) \(', out, re.M)
+
+
 @test
 def spotlight():
     """Spotlight knows the open terminals, and can bring them up"""
     reset()
+    if 'Code=4097' in ctl('spotlight', 'title == "*"') and len(registered_apps()) > 1:
+        raise Skipped('Spotlight rejects apps with the same ID as another one: ' + ', '.join(registered_apps()) +
+                      '. To test the installed one, set GT_TEST_APP')
     run('cd /usr/share')
     key('ctrl+shift+t')
     wait(lambda: ntabs() == 2, 'tab')
@@ -1025,7 +1035,7 @@ def ubuntu_theme():
     check(8 <= edge <= 12, f'corner radius: {edge}')
 
     params = dict(line.split('=') for line in ctl('shadow', active()).splitlines())
-    check(params['DensityActive'] == '0.58' and params['DensityInactive'] == '0.29', f'shadow: {params}')
+    check(params['DensityActive'] == '0.58' and params['DensityInactive'] == '0.255', f'shadow: {params}')
 
     # As if an application had tiled it
     ctl('frame', active(), 0, 0, 0.5, 1)

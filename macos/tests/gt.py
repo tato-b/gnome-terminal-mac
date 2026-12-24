@@ -356,6 +356,10 @@ def reset(**kw):
 tests = []
 
 
+class Skipped(Exception):
+    pass
+
+
 def test(func):
     tests.append(func)
     return func
@@ -374,6 +378,8 @@ def main():
                 reset()
             func()
             print(f'PASS {name}: {func.__doc__} ({time.time() - start:.1f} s)', flush=True)
+        except Skipped as e:
+            print(f'SKIP {name}: {func.__doc__}\n     {e}', flush=True)
         except Exception as e:
             failed += 1
             print(f'FAIL {name}: {func.__doc__}\n     {type(e).__name__}: {e}', flush=True)

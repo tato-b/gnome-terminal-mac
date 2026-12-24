@@ -8,7 +8,7 @@
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$here/common.sh"
-APP="$WORK/$APP_NAME.app"
+APP=${GT_TEST_APP:-$WORK/$APP_NAME.app}
 T=${GT_TEST_DIR:-$WORK/test}
 mkdir -p "$T/run" "$T/config" "$T/shots"
 

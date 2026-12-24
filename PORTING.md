@@ -15,6 +15,8 @@ Changes in shared files are inside `#ifdef __APPLE__`, or don't matter on Linux.
 - [Tests](#tests)
 - [Updating](#updating)
 
+How it looks compared with Ubuntu is in [UI-PARITY.md](UI-PARITY.md).
+
 ## How it works on macOS
 
 On Linux, GNOME Terminal is a server that the session bus starts, a small client
@@ -26,7 +28,7 @@ On Linux, GNOME Terminal is a server that the session bus starts, a small client
 | Desktop file, icon | `GNOME Terminal.app`, bundle ID `io.github.tato-b.GnomeTerminal` |
 | Preferences process | `GNOME Terminal Preferences.app` inside the app, no icon in the Dock |
 | dconf | A readable file, `~/.config/glib-2.0/settings/keyfile` |
-| Wayland/X11, client side decorations | GTK's Quartz backend with patches. Header bar, menus and buttons look as in GNOME, the shadow and the window itself are native |
+| Wayland/X11, client side decorations | GTK's Quartz backend with patches, and the theme, icons and font of Ubuntu 24.04. `src/terminal-macos-window.mm` does what the window manager does there: shadows, animations, window menu, placement. See [UI-PARITY.md](UI-PARITY.md) |
 | systemd scopes, xdg-terminals, X11 startup IDs | Not needed, see [Dropped](#dropped) |
 
 The app has all libraries inside and does not need Homebrew at run time. Building
@@ -34,8 +36,9 @@ does. It needs the macOS version that the Homebrew libraries were built for, or
 later; the build prints which one that is.
 
 Defaults that differ from upstream are in `macos/defaults.gschema.override`:
-login shells (macOS sets up `PATH` in those), the Adwaita dark colors, and the
-font Ubuntu Mono 14, or Menlo if that isn't installed.
+login shells (macOS sets up `PATH` in those), the Adwaita dark colors, the font
+Ubuntu Mono 14, or Ubuntu Sans Mono if that isn't installed, and Ubuntu's own
+overrides, like dark terminal windows.
 
 ## Feature inventory
 
@@ -69,12 +72,13 @@ Tested:
 | New terminal in a window or tab | works | auto | |
 | Sizes 80×24, 80×43, 132×24, 132×43 | works | auto | |
 | Maximize, minimize, full screen | adapted | auto | Full screen is a macOS full screen space |
-| Header bar, or a plain title bar (`headerbar` setting) | works | auto | Plain title bar not tried. It is the native one then |
+| Header bar, or a plain title bar (`headerbar` setting) | works | auto | Plain title bar not tried. GTK draws it, too |
 | Menu bar in the window | works | auto | In addition to the one at the top of the screen. Off at first |
 | Menu bar at the top of the screen | adapted | auto | All upstream menus, plus Application and Window |
 | Confirmation when closing with running programs | works | auto | Also for Quit |
 | Info bars: exited, could not start, relaunch | works | auto | |
-| Light, dark, or system theme | adapted | auto | "System" follows the macOS appearance; the switch itself was not tried |
+| Light, dark, or system theme | adapted | auto | For terminal windows; Preferences always follow the system, as on Ubuntu 24.04. "System" follows the macOS appearance; the switch itself was not tried |
+| Window menu (right click on the header bar) | adapted | auto | The one of GNOME Shell |
 | Dock icon menu, reopening from the Dock | adapted | auto | New Window, Preferences |
 
 ### Terminal
@@ -205,6 +209,9 @@ whose checksums are in `macos/deps.sh`.
 | gtk 0003 | Option as Alt for each side; Ctrl and Alt shortcuts with non-Latin layouts |
 | gtk 0004 | Windows with client side decorations: native shadow, frame without invisible margins, resizing at the edges, seen as normal windows by window managers |
 | gtk 0005 | Maximize, full screen and minimize requested before a window is shown; restoring minimized windows |
+| gtk 0006 | Theme, icons and font from the GNOME settings, animations from "Reduce motion" |
+| gtk 0007 | Hooks for the window menu and the bell; tiled windows; states of windows that stay above or below; menus with the shadow of the theme |
+| gtk 0008 | Names of keys as text |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
 
@@ -224,12 +231,21 @@ whose checksums are in `macos/deps.sh`.
 - **Settings changed outside** of an open Preferences window (with `gsettings`)
   apply to terminals at once, but the window shows them only when opened again.
   That is so on Linux, too.
+- **Private functions.** Scaling windows for the animations, and the parameters
+  of the shadow, use functions of macOS that are not documented. If they go away,
+  windows have the normal shadow and appear without animations.
+- **Two copies of the app** with the same ID, like an installed one and the one in
+  the build directory: Spotlight then accepts terminals from neither. The build
+  and the tests unregister theirs. If you start it by hand, `macos/build.sh --install`
+  or a test run cleans up.
 - **Apple silicon** is the only architecture that this was built and tried on.
 
 ## Tests
 
 `macos/tests/run.sh` tests the built app, or only some tests with
-`macos/tests/run.sh NAME...`. The names are in `macos/tests/test_app.py`. A GTK
+`macos/tests/run.sh NAME...`. The names are in `macos/tests/test_app.py`.
+`GT_TEST_APP` is the path of another app to test. `spotlight` needs that if the app
+is installed, and is skipped otherwise, see [limitations](#known-limitations). A GTK
 module is loaded into a separate instance of the app, with its own settings,
 clipboard and bus. It posts key and mouse events, and reads widgets, text and
 pixels. Its windows stay behind all others, so that one can go on working, and

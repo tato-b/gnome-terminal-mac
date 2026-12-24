@@ -453,15 +453,16 @@ shadow_parameters(id self,
   } else if (GTK_IS_MESSAGE_DIALOG(window)) {
     // 0 1px 2px rgba(0, 0, 0, 0.2)
     set(@"Density", 0.2, 0.2);
-    set(@"Radius", 1, 1);
+    set(@"Radius", 2, 2);
     set(@"VerticalOffset", 1, 1);
     outline = inactive_outline = dark ? 0.65 : 0.13;
   } else {
     // 0 3px 9px 1px rgba(0, 0, 0, 0.5), and 0 2px 6px 2px rgba(0, 0, 0, 0.2) for
-    // inactive windows. There is no spread radius here, but these values result
-    // in the same shadow within one percent.
-    set(@"Density", 0.58, 0.29);
-    set(@"Radius", 5.25, 4.55);
+    // inactive windows. GTK takes the blur radius as the standard deviation,
+    // twice of what it is in CSS. There is no spread radius here, but these
+    // values result in the same shadow within one percent.
+    set(@"Density", 0.58, 0.255);
+    set(@"Radius", 9.9, 7.2);
     set(@"VerticalOffset", 3, 2);
   }
 
@@ -993,11 +994,12 @@ window_state_hook(GSignalInvocationHint* hint,
 static GtkWidget* window_menu;
 
 /* From gnome-shell.css of the Yaru theme, for .popup-menu-content and what is
- * inside of it. 1em is 11pt there. */
+ * inside of it. 1em is 11pt there, and shadows have half of the radius since GTK
+ * blurs them twice as much. */
 static char const window_menu_css[] = R"(
 .window-menu decoration { border-radius: 13.5px; }
-.window-menu.window-menu-light decoration { box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.05); }
-.window-menu.window-menu-dark decoration { box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2); }
+.window-menu.window-menu-light decoration { box-shadow: 0 2px 2px 0 rgba(0, 0, 0, 0.05); }
+.window-menu.window-menu-dark decoration { box-shadow: 0 2px 2px 0 rgba(0, 0, 0, 0.2); }
 .window-menu menu { margin: 0; padding: 6px; border-radius: 13.5px; min-width: 206px; }
 .window-menu.window-menu-light menu { background-color: #fafafa; border: 1px solid rgba(61, 61, 61, 0.15); }
 .window-menu.window-menu-dark menu { background-color: #1d1d1d; border: 1px solid rgba(247, 247, 247, 0.15); }

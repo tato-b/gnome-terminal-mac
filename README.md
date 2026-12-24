@@ -3,7 +3,8 @@ GNOME Terminal for macOS
 
 This is [GNOME Terminal](https://gitlab.gnome.org/GNOME/gnome-terminal) 3.60, the
 terminal of Ubuntu, built as a macOS app from upstream's source. It has the same
-windows, tabs, profiles, Preferences, shortcuts and command line options.
+windows, tabs, profiles, Preferences, shortcuts and command line options, and the
+look of Ubuntu 24.04 ([UI-PARITY.md](UI-PARITY.md)).
 [PORTING.md](PORTING.md) lists every feature with its state and explains how the
 port works. Upstream's own README starts [below](#gnome-terminal).
 
@@ -20,7 +21,7 @@ macos/build.sh --install
 ```
 
 This installs missing Homebrew packages (`macos/Brewfile`), downloads the
-sources of GTK and VTE and checks them, builds everything, and installs
+sources of GTK and VTE and Ubuntu's theme and fonts, checks them, builds everything, and installs
 
 - `~/Applications/GNOME Terminal.app`
 - `~/.local/bin/gnome-terminal`, a link to the command in the app
@@ -116,7 +117,10 @@ License
 
 GNU GPL version 3 or later, like GNOME Terminal itself, see [COPYING](COPYING). The
 app contains GTK, VTE and other libraries under their own licenses, which are
-listed in `Contents/Resources/licenses`.
+listed in `Contents/Resources/licenses`. The Yaru theme, icons and sound (GPL,
+LGPL and CC BY-SA) and the Ubuntu fonts (Ubuntu Font Licence) come from the packages
+of Ubuntu 24.04. They are only in the app, not in this repository. The bell and the
+app icon are converted to the formats of macOS, the other files are unchanged.
 
 ---
 
