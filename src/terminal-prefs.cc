@@ -744,6 +744,7 @@ terminal_prefs_show_preferences(GSettings* profile,
   GtkWidget *theme_variant_label, *theme_variant_combo;
   GtkWidget *new_terminal_mode_label, *new_terminal_mode_combo;
   GtkWidget *new_tab_position_combo;
+  GtkWidget *tab_style_combo;
   GtkWidget *option_as_alt_label, *option_as_alt_combo;
   GtkWidget *close_button, *help_button;
   GtkWidget *content_box, *general_frame, *keybindings_frame;
@@ -783,6 +784,7 @@ terminal_prefs_show_preferences(GSettings* profile,
                                        "disable-shortcuts-checkbutton", &disable_shortcuts_button,
                                        "disable-menu-accel-checkbutton", &disable_menu_accel_button,
                                        "new-tab-position-combobox", &new_tab_position_combo,
+                                       "tab-style-combobox", &tab_style_combo,
                                        "option-as-alt-label", &option_as_alt_label,
                                        "option-as-alt-combobox", &option_as_alt_combo,
                                        "always-check-default-checkbutton", &always_check_default_button,
@@ -873,6 +875,12 @@ terminal_prefs_show_preferences(GSettings* profile,
   g_settings_bind (settings,
                    TERMINAL_SETTING_NEW_TAB_POSITION_KEY,
                    new_tab_position_combo,
+                   "active-id",
+                   GSettingsBindFlags(G_SETTINGS_BIND_GET | G_SETTINGS_BIND_SET));
+
+  g_settings_bind (settings,
+                   TERMINAL_SETTING_TAB_STYLE_KEY,
+                   tab_style_combo,
                    "active-id",
                    GSettingsBindFlags(G_SETTINGS_BIND_GET | G_SETTINGS_BIND_SET));
 

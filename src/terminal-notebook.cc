@@ -28,9 +28,11 @@
 #include "terminal-intl.hh"
 #include "terminal-mdi-container.hh"
 #include "terminal-screen-container.hh"
+#include "terminal-tab-bar.hh"
 #include "terminal-tab-label.hh"
 #include "terminal-schemas.hh"
 #include "terminal-libgsystem.hh"
+#include "terminal-type-builtins.hh"
 
 #define TERMINAL_NOTEBOOK_STYLE_CLASS "terminal-notebook"
 
@@ -40,13 +42,16 @@ struct _TerminalNotebookPrivate
 {
   TerminalScreen *active_screen;
   GtkPolicyType policy;
+  GtkWidget *tab_bar;
+  TerminalTabStyle tab_style;
 };
 
 enum
 {
   PROP_0,
   PROP_ACTIVE_SCREEN,
-  PROP_TAB_POLICY
+  PROP_TAB_POLICY,
+  PROP_TAB_STYLE
 };
 
 #define ACTION_AREA_BORDER_WIDTH (2)
@@ -85,7 +90,11 @@ update_tab_visibility (TerminalNotebook *notebook,
     break;
   }
 
-  gtk_notebook_set_show_tabs (gtk_notebook, show_tabs);
+  /* The own tabs of GtkNotebook are the flat ones */
+  gboolean rounded = priv->tab_bar != nullptr && priv->tab_style == TERMINAL_TAB_STYLE_ROUNDED;
+  gtk_notebook_set_show_tabs (gtk_notebook, show_tabs && !rounded);
+  if (priv->tab_bar != nullptr)
+    gtk_widget_set_visible (priv->tab_bar, show_tabs && rounded);
 }
 
 static void
@@ -107,6 +116,22 @@ close_button_clicked_cb (TerminalTabLabel *tab_label,
     g_signal_emit_by_name (notebook, "screen-close-request", screen);
 }
 
+
+static void
+tab_bar_close_screen_cb (GtkWidget *tab_bar,
+                         TerminalScreen *screen,
+                         TerminalNotebook *notebook)
+{
+  g_signal_emit_by_name (notebook, "screen-close-request", screen);
+}
+
+static void
+tab_bar_sync_position_cb (GtkNotebook *notebook,
+                          GParamSpec *pspec G_GNUC_UNUSED,
+                          TerminalTabBar *tab_bar)
+{
+  terminal_tab_bar_set_position (tab_bar, gtk_notebook_get_tab_pos (notebook));
+}
 
 static void
 remove_reorder_bindings (GtkBindingSet    *binding_set,
@@ -381,6 +406,17 @@ terminal_notebook_grab_focus (GtkWidget *widget)
 /* GObjectClass impl */
 
 static void
+terminal_notebook_finalize (GObject *object)
+{
+  TerminalNotebookPrivate *priv = TERMINAL_NOTEBOOK (object)->priv;
+
+  if (priv->tab_bar != nullptr)
+    g_object_remove_weak_pointer (G_OBJECT (priv->tab_bar), (void**) &priv->tab_bar);
+
+  G_OBJECT_CLASS (terminal_notebook_parent_class)->finalize (object);
+}
+
+static void
 terminal_notebook_init (TerminalNotebook *notebook)
 {
   TerminalNotebookPrivate *priv;
@@ -425,6 +461,13 @@ terminal_notebook_constructed (GObject *object)
   gtk_notebook_set_show_border (notebook, FALSE);
   gtk_notebook_set_group_name (notebook, I_("gnome-terminal-window"));
 
+  g_settings_bind (settings,
+                   TERMINAL_SETTING_TAB_STYLE_KEY,
+                   object,
+                   "tab-style",
+                   GSettingsBindFlags(G_SETTINGS_BIND_GET |
+				      G_SETTINGS_BIND_NO_SENSITIVITY));
+
   /* Necessary for scroll events */
   gtk_widget_add_events (widget, GDK_SCROLL_MASK);
 }
@@ -443,6 +486,9 @@ terminal_notebook_get_property (GObject *object,
       break;
     case PROP_TAB_POLICY:
       g_value_set_enum (value, terminal_notebook_get_tab_policy (TERMINAL_NOTEBOOK (mdi_container)));
+      break;
+    case PROP_TAB_STYLE:
+      g_value_set_enum (value, TERMINAL_NOTEBOOK (mdi_container)->priv->tab_style);
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -465,6 +511,10 @@ terminal_notebook_set_property (GObject *object,
     case PROP_TAB_POLICY:
       terminal_notebook_set_tab_policy (TERMINAL_NOTEBOOK (mdi_container), GtkPolicyType(g_value_get_enum (value)));
       break;
+    case PROP_TAB_STYLE:
+      TERMINAL_NOTEBOOK (mdi_container)->priv->tab_style = TerminalTabStyle(g_value_get_enum (value));
+      update_tab_visibility (TERMINAL_NOTEBOOK (mdi_container), 0);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -481,6 +531,7 @@ terminal_notebook_class_init (TerminalNotebookClass *klass)
   g_type_class_add_private (gobject_class, sizeof (TerminalNotebookPrivate));
 
   gobject_class->constructed = terminal_notebook_constructed;
+  gobject_class->finalize = terminal_notebook_finalize;
   gobject_class->get_property = terminal_notebook_get_property;
   gobject_class->set_property = terminal_notebook_set_property;
 
@@ -500,6 +551,14 @@ terminal_notebook_class_init (TerminalNotebookClass *klass)
      g_param_spec_enum ("tab-policy", nullptr, nullptr,
                         GTK_TYPE_POLICY_TYPE,
                         GTK_POLICY_AUTOMATIC,
+                        GParamFlags(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
+
+  g_object_class_install_property
+    (gobject_class,
+     PROP_TAB_STYLE,
+     g_param_spec_enum ("tab-style", nullptr, nullptr,
+                        TERMINAL_TYPE_TAB_STYLE,
+                        TERMINAL_TAB_STYLE_FLAT,
                         GParamFlags(G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS)));
 
   /* Remove unwanted and interfering keybindings */
@@ -551,6 +610,32 @@ GtkPolicyType
 terminal_notebook_get_tab_policy (TerminalNotebook *notebook)
 {
   return notebook->priv->policy;
+}
+
+/**
+ * terminal_notebook_create_tab_bar:
+ * @notebook: a #TerminalNotebook
+ *
+ * Returns: (transfer floating): the bar for tabs in the rounded style. It is
+ *   only visible with that, and @notebook shows its own tabs otherwise.
+ */
+GtkWidget *
+terminal_notebook_create_tab_bar (TerminalNotebook *notebook)
+{
+  TerminalNotebookPrivate *priv = notebook->priv;
+
+  g_return_val_if_fail (priv->tab_bar == nullptr, nullptr);
+
+  priv->tab_bar = terminal_tab_bar_new (GTK_NOTEBOOK (notebook));
+  g_object_add_weak_pointer (G_OBJECT (priv->tab_bar), (void**) &priv->tab_bar);
+  g_signal_connect_object (priv->tab_bar, "close-screen",
+                           G_CALLBACK (tab_bar_close_screen_cb), notebook, GConnectFlags(0));
+  g_signal_connect_object (notebook, "notify::tab-pos",
+                           G_CALLBACK (tab_bar_sync_position_cb), priv->tab_bar, GConnectFlags(0));
+  tab_bar_sync_position_cb (GTK_NOTEBOOK (notebook), nullptr, TERMINAL_TAB_BAR (priv->tab_bar));
+  update_tab_visibility (notebook, 0);
+
+  return priv->tab_bar;
 }
 
 GtkWidget *

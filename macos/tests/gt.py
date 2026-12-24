@@ -188,6 +188,23 @@ def film(name, ms, action):
     return {n: frames for n, frames in res.items() if not all(0 < f[5] < 0.01 for f in frames)}
 
 
+def trace(n, ms, action):
+    """The rounded tabs of a window while they move: (time in ms, {title: (x, width)}) for each frame"""
+    path = f'{T}/trace.txt'
+    if os.path.exists(path):
+        os.remove(path)
+    ctl('trace', n, path, ms)
+    action()
+    wait(lambda: os.path.exists(path), 'trace', ms / 1000 + 10)
+    time.sleep(0.1)
+    res = []
+    with open(path) as f:
+        for line in f:
+            t, *items = line.rstrip('\n').split('\t')
+            res.append((float(t), {i[2]: (int(i[0]), int(i[1])) for i in (x.split(' ', 2) for x in items)}))
+    return res
+
+
 def key(spec, n=None, p=ctl):
     """key('ctrl+shift+t')"""
     *mods, name = spec.split('+') if spec != '+' else ['+']
@@ -227,6 +244,9 @@ class Widget:
         self.sensitive = 'insensitive' not in m[8]
         t = re.search(r'text="(.*)"', m[8], re.S)
         self.text = t[1] if t else None
+        t = re.search(r' tip="(.*?)"', m[8], re.S)
+        self.tip = t[1] if t else None
+        self.focus = ' FOCUS' in m[8]
         a = re.search(r'active=(-?\d+)', m[8])
         self.active = int(a[1]) if a else None
         self.top, self.p = top, p
@@ -271,9 +291,8 @@ def terminal(n=None):
 
 
 def tabs(n=None):
-    ws = widgets(n)
-    labels = [w for w in ws if w.type == 'TerminalTabLabel']
-    return labels
+    """The tabs of any style, from left to right"""
+    return sorted((w for w in widgets(n) if w.type in ('TerminalTab', 'TerminalTabLabel')), key=lambda w: w.x)
 
 
 def ntabs(n=None):
@@ -320,8 +339,8 @@ def close_all():
                 b.click()
         else:
             w = next((w for w in ws if w['type'] == 'TerminalWindow'), None)
-            if ws[0]['type'] == 'GtkWindow' or not w:  # menus and dialogs
-                ctl('key', ws[0]['n'], '-', KEYS['Escape'])
+            if ws[0]['type'] == 'GtkWindow' or not w:  # menus, dialogs and dragged tabs
+                ctl('key', ws[0]['n'] if menus() or not w else w['n'], '-', KEYS['Escape'])
             else:
                 ctl('action', w['n'], 'win.close::window')
         time.sleep(0.4)

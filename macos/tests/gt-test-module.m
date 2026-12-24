@@ -127,6 +127,9 @@ dump_widget (GtkWidget *w, GtkWidget *top, int depth, GString *out)
                           x, y, a.width, a.height,
                           gtk_widget_is_sensitive (w) ? "" : " insensitive",
                           gtk_widget_has_focus (w) ? " FOCUS" : "");
+  g_autofree char *tip = GTK_IS_LABEL (w) || GTK_IS_ENTRY (w) ? NULL : gtk_widget_get_tooltip_text (w);
+  if (tip)
+    g_string_append_printf (out, " tip=\"%s\"", tip);
   if (GTK_IS_LABEL (w))
     g_string_append_printf (out, " text=\"%s\"", gtk_label_get_text (GTK_LABEL (w)));
   if (GTK_IS_ENTRY (w))
@@ -389,6 +392,20 @@ static NSUInteger mouse_buttons;
 static NSPoint bg_mouse_location (id self, SEL cmd) { return mouse_location; }
 static NSUInteger bg_pressed_buttons (id self, SEL cmd) { return mouse_buttons; }
 
+/* Only our windows, since they are behind others */
+static NSInteger
+bg_window_number_at_point (id self, SEL cmd, NSPoint point, NSInteger below)
+{
+  BOOL found = below == 0;
+  for (NSNumber *n in [NSWindow windowNumbersWithOptions:0]) {
+    NSWindow *w = [NSApp windowWithWindowNumber:[n integerValue]];
+    if (found && w && ![w ignoresMouseEvents] && NSPointInRect (point, [w frame]))
+      return [n integerValue];
+    found |= [n integerValue] == below;
+  }
+  return 0;
+}
+
 static NSMenuItem *
 find_menu_item (NSMenu *menu, char **path)
 {
@@ -416,7 +433,7 @@ replace (Class cls, SEL sel, IMP imp)
 static void
 start_background_mode (void)
 {
-  Class win = [NSWindow class], app = [NSApplication class];
+  Class win = [NSWindow class], app = [NSApplication class], meta_window = object_getClass (win);
   orig_order = (void *) method_getImplementation (class_getInstanceMethod (win, @selector (orderWindow:relativeTo:)));
   replace (win, @selector (orderWindow:relativeTo:), (IMP) bg_order);
   replace (win, @selector (orderFront:), (IMP) bg_order_front);
@@ -439,6 +456,7 @@ start_background_mode (void)
   replace (meta, @selector (pasteboardWithName:), (IMP) bg_pasteboard_with_name);
   orig_button_number = (void *) method_getImplementation (class_getInstanceMethod ([NSEvent class], @selector (buttonNumber)));
   replace (object_getClass ([NSEvent class]), @selector (mouseLocation), (IMP) bg_mouse_location);
+  replace (meta_window, @selector (windowNumberAtPoint:belowWindowWithWindowNumber:), (IMP) bg_window_number_at_point);
   replace (object_getClass ([NSEvent class]), @selector (pressedMouseButtons), (IMP) bg_pressed_buttons);
   replace ([NSEvent class], @selector (buttonNumber), (IMP) bg_button_number);
   orig_event_window = (void *) method_getImplementation (class_getInstanceMethod ([NSEvent class], @selector (window)));
@@ -585,7 +603,7 @@ post_mouse (GtkWidget *top, const char *what, int button, double x, double y,
 @end
 
 static void
-drop (GtkWidget *top, double x, double y, const char *type, char **values)
+drop (GtkWidget *top, double x, double y, const char *type, char **values, gboolean leave)
 {
   NSWindow *win = native_window (top);
   GtTestDragInfo *info = [[GtTestDragInfo alloc] init];
@@ -601,9 +619,88 @@ drop (GtkWidget *top, double x, double y, const char *type, char **values)
   mouse_location = [win convertPointToScreen:info.draggingLocation];
   [(id) win draggingEntered:(id) info];
   [(id) win draggingUpdated:(id) info];
-  dispatch_after (dispatch_time (DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue (), ^{
+  dispatch_after (dispatch_time (DISPATCH_TIME_NOW, (leave ? 1000 : 300) * NSEC_PER_MSEC), dispatch_get_main_queue (), ^{
+    if (leave) {
+      [(id) win draggingExited:(id) info];
+      return;
+    }
     [(id) win draggingUpdated:(id) info];
     [(id) win performDragOperation:(id) info];
+  });
+}
+
+static gboolean
+focus_type (GtkWidget *w, const char *type)
+{
+  if (!strcmp (G_OBJECT_TYPE_NAME (w), type)) {
+    gtk_widget_grab_focus (w);
+    return TRUE;
+  }
+  gboolean found = FALSE;
+  GList *c = children_of (w);
+  for (GList *t = c; t && !found; t = t->next)
+    found = focus_type (t->data, type);
+  g_list_free (c);
+  return found;
+}
+
+/* ---- animations of tabs ---- */
+
+static GString *trace;
+
+static void
+prepend_label (GtkWidget *w, GList **list)
+{
+  if (GTK_IS_LABEL (w))
+    *list = g_list_prepend (*list, w);
+}
+
+static void
+trace_tab (GtkWidget *w, gpointer data)
+{
+  if (!strcmp (G_OBJECT_TYPE_NAME (w), "TerminalTab")) {
+    int x = 0, y = 0;
+    if (!gtk_widget_get_mapped (w))
+      return;
+    gtk_widget_translate_coordinates (w, data, 0, 0, &x, &y);
+    g_string_append_printf (trace, "\t%d %d ", x, gtk_widget_get_allocated_width (w));
+    GList *children = NULL;
+    gtk_container_forall (GTK_CONTAINER (w), (GtkCallback) prepend_label, &children);
+    if (children)
+      g_string_append (trace, gtk_label_get_text (children->data));
+    g_list_free (children);
+  } else if (GTK_IS_CONTAINER (w))
+    gtk_container_forall (GTK_CONTAINER (w), trace_tab, data);
+}
+
+/* Writes the positions of the tabs in each frame, with its time in ms */
+static void
+trace_frame_cb (GdkFrameClock *clock, GtkWidget *top)
+{
+  gint64 now = gdk_frame_clock_get_frame_time (clock);
+  if (!trace)
+    return;
+  g_string_append_printf (trace, "%.2f", now / 1000.);
+  trace_tab (top, top);
+  g_string_append_c (trace, '\n');
+}
+
+static void
+start_trace (GtkWidget *top, const char *file, int ms)
+{
+  GdkFrameClock *clock = gtk_widget_get_frame_clock (top);
+  trace = g_string_new (NULL);
+  gulong id = g_signal_connect_object (clock, "after-paint", G_CALLBACK (trace_frame_cb), top, 0);
+  char *path = g_strdup (file);
+  g_object_ref (clock);
+  dispatch_after (dispatch_time (DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue (), ^{
+    if (g_signal_handler_is_connected (clock, id))
+      g_signal_handler_disconnect (clock, id);
+    g_object_unref (clock);
+    g_file_set_contents (path, trace->str, -1, NULL);
+    g_string_free (trace, TRUE);
+    trace = NULL;
+    g_free (path);
   });
 }
 
@@ -725,9 +822,9 @@ run_command (const char *line)
       g_string_append_printf (out, "%s\n", error ? [error UTF8String] : "OK");
     } else
       g_string_append (out, "ERR no such service\n");
-  } else if (!strcmp (c, "drop") && argc > 5) {
+  } else if ((!strcmp (c, "drop") || !strcmp (c, "dragover")) && argc > 5) {
     NEED_TOP;
-    drop (top, atoi (argv[2]), atoi (argv[3]), argv[4], argv + 5);
+    drop (top, atoi (argv[2]), atoi (argv[3]), argv[4], argv + 5, !strcmp (c, "dragover"));
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "wheel") && argc == 5) {
     /* wheel WINDOW X Y LINES */
@@ -759,6 +856,20 @@ run_command (const char *line)
   } else if (!strcmp (c, "film") && (argc == 3 || argc == 7)) {
     film (argv[1], g_ascii_strtod (argv[2], NULL),
           argc == 3 ? CGRectNull : CGRectMake (atoi (argv[3]), atoi (argv[4]), atoi (argv[5]), atoi (argv[6])));
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "focustabs")) {
+    NEED_TOP;
+    g_string_append (out, focus_type (top, "TerminalTabBox") ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "animations") && argc == 2) {
+    /* What Reduce Motion changes */
+    g_object_set (gtk_settings_get_default (), "gtk-enable-animations", atoi (argv[1]), NULL);
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "direction") && argc == 2) {
+    gtk_widget_set_default_direction (!strcmp (argv[1], "rtl") ? GTK_TEXT_DIR_RTL : GTK_TEXT_DIR_LTR);
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "trace") && argc == 4) {
+    NEED_TOP;
+    start_trace (top, argv[2], atoi (argv[3]));
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "frame") && argc == 6) {
     /* From the top left corner of the visible part of the screen, or its size if 0 */

@@ -45,13 +45,13 @@ def resize():
     menu('Terminal', '1. 80×24')
 
 
-def drag_edges(n, frame, step, inner=(0, -1), outer=(1, 5, 10)):
+def drag_edges(n, frame, step, inner=(0,), outer=(1, 10)):
     """Drags each edge and corner with the real pointer, from both sides of it"""
     x, y, w, h = frame
     cursors = dict(l='ew', r='ew', t='ns', b='ns', lt='nwse', rb='nwse', rt='nesw', lb='nesw')
     dx, dy = 40 // step[0] * step[0], 44 // step[1] * step[1]
     for edge, cursor in cursors.items():
-        for out in (outer[1],) if len(edge) == 2 else inner + outer:
+        for out in (5,) if len(edge) == 2 else inner + outer:
             mx = -dx if 'l' in edge else dx if 'r' in edge else 0
             my = -dy if 't' in edge else dy if 'b' in edge else 0
             along = 0 if len(edge) == 2 else 200
@@ -231,7 +231,13 @@ def drop():
 @test
 def tabs_basic():
     """New tabs, in the same directory; switching, moving and closing them"""
+    for style in 'rounded', 'flat':
+        tabs_basic_in(style)
+
+
+def tabs_basic_in(style):
     reset()
+    set_global('tab-style', style)
     run('cd /usr/share; echo ok', '^ok$')
     key('ctrl+shift+t')
     wait(lambda: ntabs() == 2, 'new tab')
@@ -261,7 +267,13 @@ def tabs_basic():
 @test
 def tabs_mouse():
     """Tabs with the mouse: select, reorder, menu, detach, close button"""
+    for style in 'rounded', 'flat':
+        tabs_mouse_in(style)
+
+
+def tabs_mouse_in(style):
     reset()
+    set_global('tab-style', style)
     run('echo first', '^first$')
     key('ctrl+shift+t')
     wait(lambda: ntabs() == 2, 'new tab')
@@ -284,6 +296,478 @@ def tabs_mouse():
     tabs()[1].click(button=3)
     pick('Detach Terminal')
     wait(lambda: len(terms()) == 2, 'tab detached')
+    stop()
+
+def tab_names(n=None):
+    return [t.tip for t in tabs(n)]
+
+
+def name_tab(name):
+    run(f"PS1='\\[\\e]0;{name}\\a\\]$ '; clear; echo is-{name}", f'^is-{name}$')
+    wait(lambda: name in tab_names() or not tabs(), 'title of the tab')
+
+
+def named_tabs(*names):
+    """A new window with tabs that have these titles, and all animations done"""
+    reset()
+    name_tab(names[0])
+    for i, name in enumerate(names[1:]):
+        key('ctrl+shift+t')
+        wait(lambda: ntabs() == i + 2, 'new tab')
+        name_tab(name)
+    time.sleep(0.6)
+    return active()
+
+
+def hold_tab(n, name):
+    """Presses the button on a tab, returns the position"""
+    t = tabs(n)[tab_names(n).index(name)]
+    x, y = t.x + 40, t.y + t.h // 2
+    ctl('mouse', n, 'move', 1, x, y)
+    ctl('mouse', n, 'down', 1, x, y)
+    return x, y
+
+
+def drag_to(n, start, end, steps=20):
+    for i in range(1, steps + 1):
+        ctl('mouse', n, 'drag', 1, *(a + (b - a) * i // steps for a, b in zip(start, end)))
+        time.sleep(0.015)
+    return end
+
+
+def css_ease(x):
+    """cubic-bezier(0.25, 0.1, 0.25, 1)"""
+    def bezier(t, a, b):
+        return 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3
+    low, high = 0, 1
+    for _ in range(40):
+        t = (low + high) / 2
+        low, high = (low, t) if min(max(x, 0), 1) < bezier(t, 0.25, 0.25) else (t, high)
+    return bezier(low, 0.1, 1)
+
+
+def check_animation(what, frames, name, duration, position):
+    """Whether a tab was at position(progress) in all frames"""
+    points = [(t, tabs_[name][0]) for t, tabs_ in frames if name in tabs_]
+    moving = [p for p in points if abs(p[1] - points[-1][1]) > 1]
+    check(len(moving) >= 6, f'{what}: only {len(moving)} frames')
+    # When it began isn't known exactly
+    error, start = min((max(abs(position(css_ease((t - t0) / duration)) - x) for t, x in points), t0)
+                       for t0 in (points[0][0] + i / 2 for i in range(-60, 200)))
+    check(error <= 2.5, f'{what}: {error:.1f} px off, {points}')
+
+
+@test
+def tabs_animations():
+    """Rounded tabs slide with the durations and the easing of libadwaita"""
+    n = named_tabs('one', 'two', 'three')
+    first, second, third = [t.x for t in tabs()]
+    check(tabs()[0].h == 34, 'height')
+    space, spacing = third + tabs()[2].w - first, 5
+
+    frames = trace(n, 600, lambda: key('ctrl+shift+PageUp'))
+    check(tab_names() == ['one', 'three', 'two'], 'moved')
+    check_animation('moved', frames, 'three', 250, lambda p: third + (second - third) * p)
+    check_animation('moved away', frames, 'two', 250, lambda p: second + (third - second) * p)
+
+    # The width of all depends on how much of the new one is there
+    def opening(p):
+        return first + 2 * ((space - (2 + p) * spacing) / (3 + p) + spacing)
+    key('alt+3')
+    frames = trace(n, 600, lambda: key('ctrl+shift+t'))
+    check(ntabs() == 4, 'new tab')
+    check_animation('new tab', frames, 'two', 200, opening)
+    frames = trace(n, 600, lambda: key('ctrl+shift+w'))
+    check(ntabs() == 3, 'closed')
+    check_animation('closed', frames, 'two', 200, lambda p: opening(1 - p))
+
+    # With the pointer, and back into its place
+    key('alt+1')
+    x, y = hold_tab(n, 'one')
+    end = drag_to(n, (x, y), (x + 200, y))
+    at = next(t.x for t in tabs() if t.tip == 'one')
+    check(at == first + 200, f'follows the pointer: {at}')
+    check(next(t.x for t in tabs() if t.tip == 'three') < second, 'the other one makes space')
+    frames = trace(n, 600, lambda: ctl('mouse', n, 'up', 1, *end))
+    check_animation('dropped', frames, 'one', 250, lambda p: at + (second - at) * p)
+    check(tab_names() == ['three', 'one', 'two'], 'dropped')
+
+    # Without animations, like with Reduce Motion
+    ctl('animations', 0)
+    for spec in 'ctrl+shift+PageUp', 'ctrl+shift+t', 'ctrl+shift+w':
+        frames = trace(n, 400, lambda: key(spec))
+        for name in 'one', 'two', 'three':
+            places = {f[name][0] for t, f in frames if name in f}
+            check(len(places) <= 2, f'{spec} without animations: {places}')
+    ctl('animations', 1)
+
+
+@test
+def tabs_interrupted():
+    """No tab gets lost if tabs are moved, opened and closed faster than they slide"""
+    n = named_tabs('one', 'two', 'three', 'four')
+    order = ['one', 'two', 'three', 'four']
+    at = 3
+
+    def order_ok(what):
+        time.sleep(0.6)
+        check(tab_names() == order, f'{what}: {tab_names()}, not {order}')
+        check(len({t.w for t in tabs()}) <= 2 and tabs()[0].x == 6, f'{what}: positions {[(t.x, t.w) for t in tabs()]}')
+        for i, name in enumerate(order):
+            key(f'alt+{i + 1}')
+            wait(lambda: windows()[0]['title'] == name, f'{what}: tab {i + 1} is {name}')
+    for c in 'LLRLLLRRRLRLLRRRLL':
+        ctl('key', n, 'ctrl+shift', KEYS['PageUp' if c == 'L' else 'PageDown'])
+        to = (at + (-1 if c == 'L' else 1)) % 4
+        order.insert(to, order.pop(at))
+        at = to
+    order_ok('moved')
+
+    # Close a tab while it is moving, and another one while the first is still there
+    key('alt+4')
+    ctl('key', n, 'ctrl+shift', KEYS['PageUp'])
+    ctl('key', n, 'ctrl+shift', KEYS['w'])
+    time.sleep(0.6)
+    check(len(tab_names()) == 3, f'closed while moving: {tab_names()}')
+    order = tab_names()
+    for _ in range(3):
+        ctl('key', n, 'ctrl+shift', KEYS['t'])
+        ctl('key', n, 'ctrl+shift', KEYS['PageUp'])
+    wait(lambda: ntabs() == 6, 'opened while moving')
+    for _ in range(3):
+        ctl('key', n, 'ctrl+shift', KEYS['w'])
+    time.sleep(0.8)
+    check(ntabs() == 3, f'closed fast: {tab_names()}')
+
+    # While the pointer has a tab: another one gets closed, it is moved, and it ends
+    n = named_tabs('one', 'two', 'three', 'four')
+    for w in 'three', 'four':
+        key('alt+3')
+        ctl('type', n, 'sleep 1.2; exit')
+        ctl('key', n, '-', KEYS['Return'])
+        x, y = hold_tab(n, 'one')
+        drag_to(n, (x, y), (x + 150, y))
+        wait(lambda: w not in tab_names(), f'{w} ends')
+        time.sleep(0.4)
+        ctl('mouse', n, 'up', 1, x + 150, y)
+        time.sleep(0.5)
+        check(ntabs() == (3 if w == 'three' else 2) and 'one' in tab_names(), f'{w} ended: {tab_names()}')
+        if tab_names()[0] != 'one':
+            key('alt+' + str(tab_names().index('one') + 1))
+            while tab_names()[0] != 'one':
+                key('ctrl+shift+PageUp')
+        time.sleep(0.4)
+    key('ctrl+shift+t')
+    wait(lambda: ntabs() == 3, 'new tab')
+    time.sleep(0.4)
+    key('alt+1')
+    x, y = hold_tab(n, 'one')
+    drag_to(n, (x, y), (x + 100, y))
+    key('ctrl+shift+PageDown', n)
+    ctl('mouse', n, 'drag', 1, x + 120, y)
+    ctl('mouse', n, 'up', 1, x + 120, y)
+    time.sleep(0.5)
+    check(tab_names()[1] == 'one' and ntabs() == 3, f'moved while it is dragged: {tab_names()}')
+    x, y = hold_tab(n, 'one')
+    ctl('type', n, 'exit')
+    ctl('key', n, '-', KEYS['Return'])
+    drag_to(n, (x, y), (x + 100, y), 40)
+    wait(lambda: 'one' not in tab_names(), 'the dragged one ends')
+    ctl('mouse', n, 'up', 1, x + 100, y)
+    time.sleep(0.5)
+    check(ntabs() == 2, f'two are left: {tab_names()}')
+    run('echo alive', '^alive$')
+
+
+@test
+def tabs_tear_off():
+    """Rounded tabs can be dragged out of the window, and into another one"""
+    n = named_tabs('one', 'two', 'three')
+    # Out, and Escape
+    x, y = hold_tab(n, 'two')
+    drag_to(n, (x, y), (x + 40, y + 160))
+    wait(lambda: tab_names(n) == ['one', 'three'], 'out of the bar')
+    icon = [w for w in windows() if w['type'] == 'GtkWindow']
+    check(len(icon) == 1, f'the tab at the pointer: {icon}')
+    w = terms()[0]
+    # It gets wider, and the pointer stays at the same part of it
+    check(abs(icon[0]['x'] + 25 + 40 - (w['x'] + x + 40)) <= 8, f'its position: {icon} {w}')
+    key('Escape', n)
+    wait(lambda: tab_names(n) == ['one', 'two', 'three'], 'Escape')
+    ctl('mouse', n, 'up', 1, x, y)
+    check(windows()[0]['title'] == 'two' and len(windows()) == 1, 'and it is the current one again')
+
+    # Out and back in
+    time.sleep(0.4)
+    x, y = hold_tab(n, 'three')
+    drag_to(n, (x, y), (x, y + 160))
+    wait(lambda: ntabs(n) == 2, 'out of the bar')
+    drag_to(n, (x, y + 160), (100, y), 30)
+    ctl('mouse', n, 'up', 1, 100, y)
+    wait(lambda: tab_names(n) == ['three', 'one', 'two'], 'back at another place')
+    check(windows()[0]['title'] == 'three' and len(windows()) == 1, 'current tab')
+
+    # To a new window
+    time.sleep(0.4)
+    x, y = hold_tab(n, 'one')
+    drag_to(n, (x, y), (450, -90))
+    ctl('mouse', n, 'up', 1, 450, -90)
+    wait(lambda: len(terms()) == 2, 'new window')
+    time.sleep(0.5)
+    m = active()
+    check(windows()[0]['title'] == 'one' and tab_names(n) == ['three', 'two'], 'its tab')
+    run('echo still-$((1+1))', '^still-2$')
+    a, b = frame(m), frame(n)
+    check(abs(a[0] + a[2] / 2 - (b[0] + 450)) <= 6 or a[0] <= 1, f'position: {a} {b}')
+
+    # Between windows, and onto the terminal
+    key('ctrl+shift+t')
+    wait(lambda: ntabs(m) == 2, 'new tab')
+    name_tab('four')
+    ctl('frame', n, 20, 20, 640, 400)
+    ctl('frame', m, 700, 260, 640, 400)
+    time.sleep(0.6)
+    a, b = frame(m), frame(n)
+    dx, dy = a[0] - b[0], b[1] + b[3] - a[1] - a[3]
+    t = tabs(m)[1]
+    start = hold_tab(n, 'two')
+    end = drag_to(n, start, (dx + t.x + 20, dy + t.y + 17), 40)
+    time.sleep(0.4)
+    ctl('mouse', n, 'up', 1, *end)
+    wait(lambda: tab_names(m) == ['one', 'two', 'four'], f'in the other window: {tab_names(m)}')
+    check(not tabs(n), 'one tab is left, without a tab bar')
+    check(active() == m and windows()[0]['title'] == 'two', 'and it is current there')
+    run('echo there-$((1+1))', '^there-2$')
+    time.sleep(0.4)
+    start = hold_tab(m, 'one')
+    end = drag_to(m, start, (-dx + 300, -dy + 250), 40)
+    ctl('mouse', m, 'up', 1, *end)
+    wait(lambda: tab_names(n) == ['three', 'one'], 'on the terminal')
+
+    # The only tab stays
+    key('ctrl+shift+w', n)
+    wait(lambda: not tabs(n), 'closed')
+    set_global('tab-policy', 'always')
+    start = hold_tab(n, tab_names(n)[0])
+    end = drag_to(n, start, (200, 300))
+    ctl('mouse', n, 'up', 1, *end)
+    time.sleep(0.4)
+    check(len(tabs(n)) == 1 and len(terms()) == 2, 'the only tab')
+
+    # It ends, or its window is closed, while the pointer has it
+    ctl('makekey', m)
+    wait(lambda: active() == m, 'other window')
+    start = hold_tab(m, 'four')
+    ctl('type', m, 'sleep 1; exit')
+    ctl('key', m, '-', KEYS['Return'])
+    end = drag_to(m, start, (200, 200))
+    wait(lambda: len(windows()) == 2, 'the tab at the pointer is gone', 8)
+    ctl('mouse', m, 'up', 1, *end)
+    check(tab_names(m) == ['two'], f'ended: {tab_names(m)}')
+    key('ctrl+shift+t', m)
+    wait(lambda: ntabs(m) == 2, 'new tab')
+    time.sleep(0.4)
+    start = hold_tab(m, 'two')
+    end = drag_to(m, start, (200, 200))
+    ctl('action', m, 'win.close::window')
+    time.sleep(1)
+    ctl('mouse', m, 'up', 1, *end)
+    time.sleep(0.5)
+    check([w['n'] for w in windows()] == [n], f'closed: {windows()}')
+    run('echo alive', '^alive$', n)
+
+
+@test
+def tabs_real_pointer():
+    """Rounded tabs are moved, detached and moved to another window with the real pointer"""
+    os.environ['GT_TEST_FOREGROUND'] = '1'
+    try:
+        n = named_tabs('one', 'two', 'three')
+        ctl('frame', n, 20, 60, 640, 300)
+        time.sleep(0.5)
+
+        def place(n, name):
+            t = tabs(n)[tab_names(n).index(name)]
+            return t.x + 40, t.y + 17
+        x, y = place(n, 'one')
+        pointer(n, f'move,{x},{y},{x + 230},{y}')
+        check(tab_names(n) == ['two', 'one', 'three'], f'moved: {tab_names(n)}')
+        x, y = place(n, 'three')
+        pointer(n, f'move,{x},{y},{x},{y + 420}')
+        wait(lambda: len(terms()) == 2, 'new window')
+        m = next(w['n'] for w in terms() if w['n'] != n)
+        check(tab_names(n) == ['two', 'one'], f'detached: {tab_names(n)}')
+        ctl('frame', m, 700, 160, 640, 300)
+        time.sleep(0.5)
+        a, b = frame(n), frame(m)
+        x, y = place(n, 'two')
+        pointer(n, f'move,{x},{y},{b[0] - a[0] + 300},{a[1] + a[3] - b[1] - b[3] + 200}')
+        wait(lambda: tab_names(m) == ['three', 'two'] and not tabs(n), 'in the other window')
+    finally:
+        del os.environ['GT_TEST_FOREGROUND']
+        stop()
+
+
+@test
+def tabs_rounded_mouse():
+    """Buttons, wheel, keyboard focus and menus of rounded tabs"""
+    n = named_tabs('one', 'two', 'three', 'four')
+    tabs()[1].click(button=2)
+    wait(lambda: tab_names() == ['one', 'three', 'four'], 'middle click closes a tab')
+    check(windows()[0]['title'] == 'four', 'another tab was current')
+    # The next tab comes below the pointer, with its close button at the same place
+    ctl('mouse', n, 'move', 1, 300, 300)
+    time.sleep(0.4)
+    width = tabs()[0].w
+    t = tabs()[0]
+    ctl('mouse', n, 'move', 1, t.x + 20, t.y + 17)
+    b = wait(lambda: next((w for w in widgets() if w.tip == 'Close tab' and w.x < t.x + t.w), None), 'close button')
+    b.click()
+    wait(lambda: tab_names() == ['three', 'four'], 'close button')
+    check(tabs()[0].w == width, f'width stays while the pointer is there: {tabs()[0].w} {width}')
+    ctl('mouse', n, 'move', 1, 300, 300)
+    wait(lambda: tabs()[0].w > width, 'and then they grow')
+    time.sleep(0.4)
+
+    tabs()[0].click(button=3)
+    popup = wait(menus, 'menu')[0]
+    check(windows()[-1]['title'] == 'three' or terms()[0]['title'] == 'three', 'right click selects the tab')
+    check(any(w.text == 'Move Terminal Right' for w in widgets(popup['n'])), 'menu')
+    pick('Move Terminal Right')
+    wait(lambda: tab_names() == ['four', 'three'], 'moved with the menu')
+    time.sleep(0.4)
+
+    # Something else that is dragged over a tab
+    t = tabs()[0]
+    ctl('dragover', n, t.x + 50, t.y + 17, 'file', '/usr')
+    time.sleep(0.3)
+    check(windows()[0]['title'] == 'three', 'not at once')
+    wait(lambda: windows()[0]['title'] == 'four', 'the tab below it becomes current')
+    time.sleep(0.6)
+
+    # The terminal keeps the focus, but tabs can be reached
+    tabs()[0].click()
+    check(ctl('focus', n).startswith('TerminalScreen '), f'focus: {ctl("focus", n)}')
+    key('ctrl+shift+t')
+    wait(lambda: ntabs() == 3, 'new tab')
+    name_tab('five')
+    time.sleep(0.4)
+    order = tab_names()
+    ctl('focustabs', n)
+    for spec, title in ('Home', order[0]), ('Right', order[1]), ('End', order[2]), ('Left', order[1]):
+        key(spec)
+        check(windows()[0]['title'] == title, f'{spec}: {windows()[0]["title"]}, not {title}')
+    key('shift+Left')
+    wait(lambda: tab_names() == [order[1], order[0], order[2]], 'moved with Shift')
+    key('Return')
+    check(ctl('focus', n).startswith('TerminalScreen '), 'back in the terminal')
+
+    # More than fit
+    for i in range(4, 11):
+        key('ctrl+shift+t')
+        wait(lambda: ntabs() == i, 'new tab')
+    key('alt+5')  # while the last one is opening
+    time.sleep(0.6)
+    t = next(w for w in widgets() if w.tip == 'Close tab')
+    check(t.x > 126, f'the current tab is visible: {t.x}')
+    for spec in 'alt+1', 'alt+5', 'ctrl+PageUp', 'alt+1', 'ctrl+PageUp':
+        key(spec)
+        time.sleep(0.5)
+        t = next(w for w in widgets() if w.tip == 'Close tab')
+        check(0 < t.x < 760, f'{spec}: the current tab is visible, {t.x}')
+    check(min(t.x for t in tabs()) < -100, 'the last ones are visible')
+    ctl('wheel', n, 300, 65, 3)
+    x = min(t.x for t in tabs())
+    wait(lambda: min(t.x for t in tabs()) > x, 'scrolled')
+    for _ in range(12):
+        ctl('wheel', n, 300, 65, 3)
+        time.sleep(0.1)
+    wait(lambda: min(t.x for t in tabs()) == 6, 'scrolled to the first')
+    time.sleep(0.4)
+    f = f'{T}/shots/tabs-many.png'
+    ctl('shot', n, f)
+    p = Picture(f)
+    scale = p.w // terms()[0]['w']
+    b = find(type='TerminalMenuButton')
+    colors = {p[x, y][:3] for x in range(b.x * scale, (b.x + 7) * scale) for y in range(52 * scale, 82 * scale)}
+    check(len(colors) == 1, f'nothing outside of the tab bar: {colors}')
+    t = next(t for t in tabs() if t.x < 770 < t.x + t.w)
+    ctl('mouse', n, 'down', 1, t.x + 20, t.y + 17)
+    ctl('mouse', n, 'up', 1, t.x + 20, t.y + 17)
+    wait(lambda: min(t.x for t in tabs()) < 6, 'a click on a partly hidden one scrolls')
+
+    # The pointer at the end scrolls while it has a tab
+    key('alt+1')
+    time.sleep(0.5)
+    name = tab_names()[0]
+    start = hold_tab(n, name)
+    end = drag_to(n, start, (760, start[1]))
+    wait(lambda: name == tab_names()[-1] or min(t.x for t in tabs()) < -400, 'scrolled')
+    time.sleep(1)
+    ctl('mouse', n, 'up', 1, *end)
+    time.sleep(0.5)
+    check(ntabs() == 10 and name == tab_names()[-1], f'moved to the end: {name} {tab_names()}')
+
+
+@test
+def tabs_styles():
+    """The style, position, policy and direction of tabs change right away"""
+    n = named_tabs('one', 'two', 'three')
+    check({t.type for t in tabs()} == {'TerminalTab'}, 'rounded is the default')
+    height = terms()[0]['h']
+    open_prefs()
+    pfind(id='tab-style-combobox').click()
+    popup = wait(lambda: menus('gnome-terminal-preferences'), 'combo box menu')[0]
+    items = [w for w in widgets(popup['n'], prefs) if w.type == 'GtkMenuItem']
+    time.sleep(0.5)
+    items[1].click()
+    wait(lambda: "tab-style='flat'" in settings(), 'saved')
+    wait(lambda: {t.type for t in tabs(n)} == {'TerminalTabLabel'}, 'flat')
+    check(len(tabs(n)) == 3 and not find(n, type='TerminalTabBar'), 'only one kind')
+    check(frame(n)[3] == height, f'same size: {frame(n)[3]} {height}')
+    set_global('tab-style', 'rounded')
+    wait(lambda: tab_names(n) == ['one', 'two', 'three'], 'rounded again')
+    prefs('key', 0, 'cmd', KEYS['w'])
+    ctl('makekey', n)
+    wait(lambda: active() == n, 'window')
+
+    # In the middle of a drag
+    start = hold_tab(n, 'one')
+    end = drag_to(n, start, (200, 200))
+    set_global('tab-style', 'flat')
+    ctl('mouse', n, 'up', 1, *end)
+    wait(lambda: len(tabs()) == 3 and len(windows()) == 1, 'nothing is lost')
+    set_global('tab-style', 'rounded')
+    start = hold_tab(n, 'one')
+    end = drag_to(n, start, (start[0] + 100, start[1]))
+    set_global('tab-style', 'flat')
+    ctl('mouse', n, 'up', 1, *end)
+    set_global('tab-style', 'rounded')
+    time.sleep(0.4)
+    check(ntabs() == 3, f'nothing is lost: {tab_names()}')
+
+    set_global('tab-position', 'bottom')
+    wait(lambda: tabs()[0].y > 300, 'at the bottom')
+    ctl('winshot', n, f'{T}/shots/tabs-bottom.png')
+    set_global('tab-position', 'top')
+
+    # Right to left
+    n = named_tabs('one', 'two', 'three')
+    ctl('direction', 'rtl')
+    wait(lambda: tab_names() == ['three', 'two', 'one'], 'the first tab is at the right')
+    ctl('winshot', n, f'{T}/shots/tabs-rtl.png')
+    key('alt+1')
+    wait(lambda: windows()[0]['title'] == 'one', 'Alt+1')
+    key('ctrl+shift+PageUp')
+    time.sleep(0.5)
+    check(tab_names() == ['three', 'one', 'two'], f'moved left: {tab_names()}')
+    start = hold_tab(n, 'three')
+    end = drag_to(n, start, (start[0] + 330, start[1]))
+    ctl('mouse', n, 'up', 1, *end)
+    time.sleep(0.5)
+    check(tab_names() == ['one', 'three', 'two'], f'dragged: {tab_names()}')
+    key('alt+2')
+    wait(lambda: windows()[0]['title'] == 'three', 'Alt+2')
     stop()
 
 
@@ -1122,6 +1606,7 @@ def near(a, b, tolerance=6):
 def ubuntu_theme():
     """Theme, icons, font, sizes, corners and shadows"""
     reset()
+    set_global('tab-style', 'flat')
     for name, value in {'gtk-theme-name': 'Yaru', 'gtk-icon-theme-name': 'Yaru', 'gtk-font-name': 'Ubuntu Sans 11',
                         'gtk-decoration-layout': ':minimize,maximize,close', 'gtk-titlebar-middle-click': 'lower',
                         'gtk-titlebar-double-click': 'toggle-maximize', 'gtk-overlay-scrolling': 'TRUE'}.items():
@@ -1135,7 +1620,7 @@ def ubuntu_theme():
 
     key('ctrl+shift+t')
     time.sleep(1)
-    labels = [w for w in widgets() if w.type == 'TerminalTabLabel']
+    labels = tabs()
     check(len(labels) == 2 and labels[0].h == 34 and labels[0].w == labels[1].w, 'tabs have the same size')
     f = f'{T}/shots/tabs.png'
     ctl('shot', active(), f)

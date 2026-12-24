@@ -37,6 +37,7 @@
 #include "terminal-mdi-container.hh"
 #include "terminal-menu-button.hh"
 #include "terminal-notebook.hh"
+#include "terminal-tab-bar.hh"
 #include "terminal-schemas.hh"
 #include "terminal-screen-container.hh"
 #include "terminal-search-popover.hh"
@@ -58,6 +59,7 @@ struct _TerminalWindowPrivate
 
   GtkWidget *menubar;
   TerminalMdiContainer *mdi_container;
+  GtkWidget *tab_bar;
   GtkWidget *main_vbox;
   GtkWidget* ask_default_infobar;
   TerminalScreen *active_screen;
@@ -144,6 +146,10 @@ static gboolean terminal_window_delete_event (GtkWidget *widget,
 static gboolean notebook_button_press_cb     (GtkWidget *notebook,
                                               GdkEventButton *event,
                                               TerminalWindow *window);
+static void tab_bar_show_menu_cb             (GtkWidget *tab_bar,
+                                              GdkEvent *event,
+                                              TerminalWindow *window);
+static void terminal_window_update_tab_bar   (TerminalWindow *window);
 static gboolean notebook_popup_menu_cb       (GtkWidget *notebook,
                                               TerminalWindow *window);
 static void mdi_screen_switched_cb (TerminalMdiContainer *container,
@@ -930,16 +936,22 @@ action_tab_detach_cb (GSimpleAction *action,
                       gpointer user_data)
 {
   TerminalWindow *window = (TerminalWindow*)user_data;
-  TerminalWindowPrivate *priv = window->priv;
+
+  terminal_window_detach_screen (window, window->priv->active_screen, -1, -1);
+}
+
+void
+terminal_window_detach_screen (TerminalWindow *window,
+                               TerminalScreen *screen,
+                               int x_root,
+                               int y_root)
+{
   TerminalApp *app;
   TerminalWindow *new_window;
-  TerminalScreen *screen;
   char geometry[32];
   int width, height;
 
   app = terminal_app_get ();
-
-  screen = priv->active_screen;
 
   terminal_screen_get_size (screen, &width, &height);
   g_snprintf (geometry, sizeof (geometry), "%dx%d", width, height);
@@ -949,6 +961,11 @@ action_tab_detach_cb (GSimpleAction *action,
   terminal_window_move_screen (window, new_window, screen, -1);
 
   terminal_window_parse_geometry (new_window, geometry);
+
+#ifdef __APPLE__
+  if (x_root != -1 || y_root != -1)
+    terminal_macos_window_place_at (new_window, x_root, y_root);
+#endif
 
   gtk_window_present_with_time (GTK_WINDOW (new_window), gtk_get_current_event_time ());
 }
@@ -1956,12 +1973,10 @@ notebook_update_tabs_menu_cb (GtkMenuButton *button,
 
 static void
 terminal_window_fill_notebook_action_box (TerminalWindow *window,
+                                          GtkWidget *box,
                                           gboolean add_new_tab_button)
 {
-  TerminalWindowPrivate *priv = window->priv;
-  GtkWidget *box, *new_tab_button, *tabs_menu_button;
-
-  box = terminal_notebook_get_action_box (TERMINAL_NOTEBOOK (priv->mdi_container), GTK_PACK_END);
+  GtkWidget *new_tab_button, *tabs_menu_button;
 
   /* Create the NewTerminal button */
   if (add_new_tab_button)
@@ -2250,6 +2265,7 @@ terminal_window_init (TerminalWindow *window)
   GdkVisual *visual;
   GSettings *gtk_debug_settings;
   GtkWindowGroup *window_group;
+  GtkWidget *mdi_vbox;
   //  GtkAccelGroup *accel_group;
   uuid_t u;
   char uuidstr[37], role[64];
@@ -2319,8 +2335,23 @@ terminal_window_init (TerminalWindow *window)
                       G_CALLBACK (handle_tab_droped_on_desktop), window);
   }
 
-  gtk_box_pack_end (GTK_BOX (priv->main_vbox), GTK_WIDGET (priv->mdi_container), TRUE, TRUE, 0);
+  priv->tab_bar = terminal_notebook_create_tab_bar (TERMINAL_NOTEBOOK (priv->mdi_container));
+  g_signal_connect (priv->tab_bar, "show-menu",
+                    G_CALLBACK (tab_bar_show_menu_cb), window);
+  g_signal_connect_swapped (priv->tab_bar, "notify::visible",
+                            G_CALLBACK (terminal_window_update_geometry), window);
+  g_signal_connect_swapped (priv->tab_bar, "notify::visible",
+                            G_CALLBACK (terminal_window_update_tab_bar), window);
+  g_signal_connect_swapped (priv->mdi_container, "notify::tab-pos",
+                            G_CALLBACK (terminal_window_update_tab_bar), window);
+
+  mdi_vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_pack_start (GTK_BOX (mdi_vbox), priv->tab_bar, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (mdi_vbox), GTK_WIDGET (priv->mdi_container), TRUE, TRUE, 0);
   gtk_widget_show (GTK_WIDGET (priv->mdi_container));
+  gtk_box_pack_end (GTK_BOX (priv->main_vbox), mdi_vbox, TRUE, TRUE, 0);
+  gtk_widget_show (mdi_vbox);
+  terminal_window_update_tab_bar (window);
 
   priv->old_char_width = -1;
   priv->old_char_height = -1;
@@ -2408,7 +2439,12 @@ terminal_window_init (TerminalWindow *window)
   g_signal_connect (app, "clipboard-targets-changed",
                     G_CALLBACK (clipboard_targets_changed_cb), window);
 
-  terminal_window_fill_notebook_action_box (window, !use_headerbar);
+  terminal_window_fill_notebook_action_box (window,
+                                            terminal_notebook_get_action_box (TERMINAL_NOTEBOOK (priv->mdi_container), GTK_PACK_END),
+                                            !use_headerbar);
+  terminal_window_fill_notebook_action_box (window,
+                                            terminal_tab_bar_get_action_box (TERMINAL_TAB_BAR (priv->tab_bar)),
+                                            !use_headerbar);
 
   /* We have to explicitly call this, since screen-changed is NOT
    * emitted for the toplevel the first time!
@@ -2765,6 +2801,7 @@ terminal_window_set_menubar_visible (TerminalWindow *window,
                              g_variant_new_boolean (setting));
 
   g_object_set (priv->menubar, "visible", setting, nullptr);
+  terminal_window_update_tab_bar (window);
 
   /* FIXMEchpe: use gtk_widget_get_realized instead? */
   if (priv->active_screen)
@@ -2866,6 +2903,41 @@ notebook_show_context_menu (TerminalWindow *window,
 
   if (button == 0)
     gtk_menu_shell_select_first (GTK_MENU_SHELL (popup_menu), FALSE);
+}
+
+static void
+tab_bar_show_menu_cb (GtkWidget *widget,
+                      GdkEvent *event,
+                      TerminalWindow *window)
+{
+  notebook_show_context_menu (window, event,
+                              event ? event->button.button : 0,
+                              event ? event->button.time : gtk_get_current_event_time ());
+}
+
+/* The rounded tabs are at the top or the bottom of the terminal. At the top they
+ * and the header bar look like one.
+ */
+static void
+terminal_window_update_tab_bar (TerminalWindow *window)
+{
+  TerminalWindowPrivate *priv = window->priv;
+  GtkStyleContext *context;
+  GtkPositionType position;
+
+  if (priv->tab_bar == nullptr || gtk_widget_in_destruction (GTK_WIDGET (window)))
+    return;
+
+  position = gtk_notebook_get_tab_pos (GTK_NOTEBOOK (priv->mdi_container));
+  gtk_box_reorder_child (GTK_BOX (gtk_widget_get_parent (priv->tab_bar)), priv->tab_bar,
+                         position == GTK_POS_BOTTOM ? 1 : 0);
+
+  context = gtk_widget_get_style_context (GTK_WIDGET (window));
+  if (gtk_widget_get_visible (priv->tab_bar) && position != GTK_POS_BOTTOM &&
+      (priv->menubar == nullptr || !gtk_widget_get_visible (priv->menubar)))
+    gtk_style_context_add_class (context, "tabs-below-titlebar");
+  else
+    gtk_style_context_remove_class (context, "tabs-below-titlebar");
 }
 
 static gboolean

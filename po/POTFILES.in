@@ -26,6 +26,7 @@ src/terminal-prefs.cc
 src/terminal-prefs-process.cc
 src/terminal-screen.cc
 src/terminal-search-popover.cc
+src/terminal-tab-bar.cc
 src/terminal-tab-label.cc
 src/terminal-util.cc
 src/terminal-window.cc

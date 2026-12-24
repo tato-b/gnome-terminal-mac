@@ -79,6 +79,9 @@ gnome-terminal --window --tab --tab
 gnome-terminal --wait -- vim notes.txt
 ```
 
+- **Tabs** are rounded and slide, like in newer Ubuntu releases. Drag one out of the
+  window for a new one, or into another window. For the flat tabs of Ubuntu 24.04, set
+  Preferences › General › Tab style.
 - **Shortcuts** are those of GNOME Terminal: Ctrl+Shift+T for a tab, Ctrl+Shift+C
   and V to copy and paste, Alt+1 for the first tab, and so on. Preferences ›
   Shortcuts has all of them. The macOS ones, such as Cmd+C, work as well.
@@ -122,6 +125,9 @@ listed in `Contents/Resources/licenses`. The Yaru theme, icons and sound (GPL,
 LGPL and CC BY-SA) and the Ubuntu fonts (Ubuntu Font Licence) come from the packages
 of Ubuntu 24.04. They are only in the app, not in this repository. The bell and the
 app icon are converted to the formats of macOS, the other files are unchanged.
+
+The rounded tabs (`src/terminal-tab-bar.cc`) are based on libadwaita and libhandy,
+© Purism SPC, under the LGPL 2.1 or later.
 
 ---
 

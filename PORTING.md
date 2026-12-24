@@ -62,13 +62,14 @@ Tested:
 | --- | --- | --- | --- |
 | Several windows, one process | works | auto | |
 | Tabs: new, close, switch, move | works | auto | Keyboard, menu and mouse |
+| Tab style: rounded and sliding, or flat | new | auto | Rounded is the default. Flat is upstream's, without changes. See [UI-PARITY.md](UI-PARITY.md#rounded-tabs) |
 | Reorder tabs by dragging | works | auto | |
-| Drag a tab to another window or out of the window | works | no | Real drag sessions can't be simulated |
+| Drag a tab to another window or out of the window | works | auto | Rounded tabs, also with the real pointer. Not tested with flat ones |
 | Detach tab | works | auto | |
 | Tab menu (right click), close button, tab list button | works | auto | The list button only in a screenshot |
 | New tabs and windows start in the same directory | works | auto | From the shell's OSC 7, else from the process |
 | Tab bar: automatic, always, never; position | works | auto | |
-| Tab icons and progress set by programs | works | no | |
+| Tab icons and progress set by programs | works | no | Progress was looked at in a rounded tab |
 | New terminal in a window or tab | works | auto | |
 | Sizes 80×24, 80×43, 132×24, 132×43 | works | auto | |
 | Maximize, minimize, full screen | adapted | auto | Full screen is a macOS full screen space |
@@ -132,6 +133,7 @@ as terminals have no use for Cmd.
 | --- | --- | --- | --- |
 | General | Show menubar by default, mnemonics, menu accelerator key, theme variant, open new terminals in, new tab position | works | auto: theme variant, new terminals in. Others not |
 | General | Use Option key as Alt | new | auto |
+| General | Tab style | new | auto |
 | General | Always check if default terminal, Set as default terminal | adapted | manual. Default for opening scripts and programs in Finder; actually setting it was not tried |
 | Shortcuts | Enable shortcuts, list of shortcuts | works | auto; editing one by hand |
 | Profiles | New, clone, rename, delete, set as default | works | auto, except set as default |
@@ -258,18 +260,17 @@ clipboard and bus. It posts key and mouse events, and reads widgets, text and
 pixels. Its windows stay behind all others, so that one can go on working, and
 links are recorded instead of opened.
 
-`resize_edges` is different. Events that are sent to the app skip how the system
-finds the window under the pointer and what it does at the edges, so this test moves
-the real pointer, with `macos/tests/pointer.m`. That takes a minute, with the window in
-front, and then the pointer and the focus go back. It never clicks on windows of other
-apps. It is skipped if somebody used the mouse or the keyboard in the last 20 seconds,
+`resize_edges` and `tabs_real_pointer` are different. Events that are sent to the app
+skip how the system finds the window under the pointer and what it does at the edges, so
+these tests move the real pointer, with `macos/tests/pointer.m`. That takes about a
+minute, with the window in front, and then the pointer and the focus go back. They never
+click on windows of other apps. They are skipped if somebody used the mouse or the keyboard in the last 20 seconds,
 if the terminal that runs it may not control the computer (System Settings > Privacy &
 Security > Accessibility), or with `GT_TEST_POINTER=0`.
 
 `fullscreen` only runs when asked for, because the screen switches to another space.
 
-What this can't show: real keyboards and input methods, drags between windows and
-apps, other apps such as Finder and Spotlight, and sound.
+What this can't show: real keyboards and input methods, drags between apps, other apps such as Finder and Spotlight, and sound.
 
 To see what the app does, build with `GT_DEBUG=1`, and start
 `GNOME_TERMINAL_DEBUG=all "build/macos/GNOME Terminal.app/Contents/MacOS/gnome-terminal-server"`.

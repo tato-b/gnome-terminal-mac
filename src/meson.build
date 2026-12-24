@@ -255,6 +255,8 @@ server_sources = app_sources + client_util_sources + debug_sources + default_sou
   'terminal-search-popover.hh',
   'terminal-settings-bridge-impl.cc',
   'terminal-settings-bridge-impl.hh',
+  'terminal-tab-bar.cc',
+  'terminal-tab-bar.hh',
   'terminal-tab-label.cc',
   'terminal-tab-label.hh',
   'terminal-window.cc',

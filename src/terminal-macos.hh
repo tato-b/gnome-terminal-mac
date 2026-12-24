@@ -56,6 +56,12 @@ void terminal_macos_init_gtk(void);
 void terminal_macos_window_init(void);
 /* Don't look for a place for this GtkWindow, it already has one */
 void terminal_macos_window_set_placed(void* window);
+/* Puts the middle of the header bar at a position of GDK, if there is space */
+void terminal_macos_window_place_at(void* window,
+                                    int x,
+                                    int y);
+/* The GtkWindow of this app that is directly below the pointer, not counting @icon */
+void* terminal_macos_window_below_pointer(void* icon);
 
 void terminal_macos_set_option_as_alt(TerminalMacosOptionAsAlt mode);
 

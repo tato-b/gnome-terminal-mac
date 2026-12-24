@@ -20,3 +20,175 @@ popover button.model
   padding-right: 4px;
   min-width: 0;
 }
+
+/* Rounded tabs, with the values of tabbar in libadwaita 1.9, as it looks below a
+ * header bar. The style class titlebar has the colors of Yaru.
+ */
+
+terminal-tab-bar,
+terminal-tab-bar:backdrop
+{
+  min-height: 0;
+  padding: 0 1px 1px 1px;
+  border: none;
+  border-radius: 0;
+  box-shadow: inset 0 -1px @borders;
+  color: @theme_fg_color;
+}
+
+terminal-tab-bar:backdrop
+{
+  box-shadow: inset 0 -1px @unfocused_borders;
+}
+
+terminal-tab-bar.bottom
+{
+  padding: 1px 1px 0 1px;
+  box-shadow: inset 0 1px @borders;
+}
+
+terminal-tab-bar.bottom:backdrop
+{
+  box-shadow: inset 0 1px @unfocused_borders;
+}
+
+/* The header bar goes on in the tab bar */
+terminal-window.tabs-below-titlebar headerbar,
+terminal-window.tabs-below-titlebar headerbar:backdrop
+{
+  border-bottom-width: 0;
+  padding-bottom: 1px;
+}
+
+terminal-tab-bar > terminal-tab-box,
+terminal-tab-bar > .end-action
+{
+  transition: opacity 200ms ease-out;
+}
+
+terminal-tab-bar > terminal-tab-box:backdrop,
+terminal-tab-bar > .end-action:backdrop
+{
+  opacity: 0.5;
+}
+
+terminal-tab-box
+{
+  min-height: 34px;
+  padding: 3px 0;
+}
+
+terminal-tab-bar > .end-action
+{
+  padding: 3px 5px;
+}
+
+terminal-tab-bar > .end-action:dir(ltr)
+{
+  padding-left: 0;
+}
+
+terminal-tab-bar > .end-action:dir(rtl)
+{
+  padding-right: 0;
+}
+
+terminal-tab
+{
+  min-height: 26px;
+  padding: 4px;
+  border-radius: 9px;
+  color: @theme_fg_color;
+  transition: background 150ms ease-in-out;
+}
+
+terminal-tab:hover
+{
+  background-color: alpha(currentColor, 0.07);
+}
+
+terminal-tab:active
+{
+  background-color: alpha(currentColor, 0.16);
+}
+
+terminal-tab:checked
+{
+  background-color: alpha(currentColor, 0.1);
+}
+
+terminal-tab:checked:hover
+{
+  background-color: alpha(currentColor, 0.13);
+}
+
+terminal-tab:checked:active
+{
+  background-color: alpha(currentColor, 0.19);
+}
+
+terminal-tab-box.single-tab terminal-tab
+{
+  background-color: transparent;
+}
+
+terminal-tab-box:focus
+{
+  outline-offset: -2px;
+}
+
+terminal-tab button.tab-close-button,
+terminal-tab-bar > .end-action button
+{
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  transition: background 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+terminal-tab button.tab-close-button
+{
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border-radius: 99px;
+}
+
+terminal-tab-bar > .end-action button
+{
+  min-width: 24px;
+  min-height: 24px;
+  padding: 5px;
+  border-radius: 9px;
+}
+
+terminal-tab button.tab-close-button:hover,
+terminal-tab-bar > .end-action button:hover
+{
+  background-color: alpha(currentColor, 0.07);
+}
+
+terminal-tab button.tab-close-button:active,
+terminal-tab-bar > .end-action button:active,
+terminal-tab-bar > .end-action button:checked
+{
+  background-color: alpha(currentColor, 0.16);
+}
+
+/* A tab outside of a bar */
+window.terminal-tab-drag
+{
+  background: none;
+  box-shadow: none;
+}
+
+window.terminal-tab-drag terminal-tab
+{
+  background-color: @theme_bg_color;
+  background-image: linear-gradient(alpha(currentColor, 0.19), alpha(currentColor, 0.19));
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.03),
+              0 1px 3px 1px rgba(0, 0, 0, 0.07),
+              0 2px 6px 2px rgba(0, 0, 0, 0.03);
+}

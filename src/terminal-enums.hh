@@ -34,6 +34,11 @@ typedef enum {
   TERMINAL_NEW_TAB_POSITION_NEXT
 } TerminalNewTabPosition;
 
+typedef enum {
+  TERMINAL_TAB_STYLE_ROUNDED,
+  TERMINAL_TAB_STYLE_FLAT
+} TerminalTabStyle;
+
 typedef enum
 {
   TERMINAL_EXIT_CLOSE,

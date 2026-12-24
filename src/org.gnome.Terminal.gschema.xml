@@ -34,6 +34,11 @@
     <value nick='next' value='1'/>
   </enum>
 
+  <enum id='org.gnome.Terminal.TabStyle'>
+    <value nick='rounded' value='0'/>
+    <value nick='flat' value='1'/>
+  </enum>
+
    <enum id='org.gnome.Terminal.ScrollbarPolicy'>
     <value nick='always' value='0'/>
     <!-- <value nick='automatic' value='1'/> -->
@@ -719,6 +724,11 @@
     <key name="tab-position" enum="org.gnome.Terminal.TabPosition">
       <default>'top'</default>
       <summary>The position of the tab bar</summary>
+    </key>
+
+    <key name="tab-style" enum="org.gnome.Terminal.TabStyle">
+      <default>'rounded'</default>
+      <summary>Whether tabs are rounded and slide, or flat</summary>
     </key>
 
     <key name="theme-variant" enum="org.gnome.Terminal.ThemeVariant">

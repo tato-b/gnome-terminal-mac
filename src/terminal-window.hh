@@ -61,6 +61,12 @@ void terminal_window_add_screen (TerminalWindow *window,
 void terminal_window_remove_screen (TerminalWindow *window,
                                     TerminalScreen *screen);
 
+/* Moves @screen to a new window, below the position on the screen if it isn't -1 */
+void terminal_window_detach_screen (TerminalWindow *window,
+                                    TerminalScreen *screen,
+                                    int x_root,
+                                    int y_root);
+
 void terminal_window_move_screen (TerminalWindow *source_window,
                                   TerminalWindow *dest_window,
                                   TerminalScreen *screen,

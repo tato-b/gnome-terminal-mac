@@ -7,6 +7,8 @@
  *   EDGE,OUT,ALONG[,DX,DY]  goes to an edge (l, r, t, b, or two for a corner),
  *                           OUT pixels outside, and ALONG pixels from the
  *                           start of the edge. Then drags it.
+ *   move,X,Y,X2,Y2          drags something in the window, from its top left
+ *                           corner, to a place that may be outside
  *   ax,X,Y,W,H              arranges the window like window managers do it
  *   axlist                  the windows that those see
  *
@@ -284,6 +286,36 @@ drag (NSString *command)
   printf (" %d\n", live);
 }
 
+static void
+drag_inside (const char *command)
+{
+  double x, y, x2, y2, height = NSScreen.screens[0].frame.size.height;
+  CGRect f = frame ();
+  int steps = 24;
+
+  if (sscanf (command, "move,%lf,%lf,%lf,%lf", &x, &y, &x2, &y2) != 4)
+    return;
+  CGPoint p = CGPointMake (f.origin.x + x, f.origin.y + y), end = CGPointMake (f.origin.x + x2, f.origin.y + y2);
+  CGRect all = CGRectInset (CGRectUnion (f, CGRectMake (end.x, end.y, 1, 1)), -60, -60);
+
+  [backdrop setFrame:NSMakeRect (all.origin.x, height - CGRectGetMaxY (all), all.size.width, all.size.height) display:YES];
+  [backdrop orderWindow:NSWindowBelow relativeTo:last_window ()];
+  pump (0.1);
+  post (kCGEventMouseMoved, CGPointMake (p.x + 1, p.y), 0.04);
+  post (kCGEventMouseMoved, p, 0.1);
+  check_idle (IDLE);
+  if (window_at (p) != nr)
+    {
+      printf ("another window is in the way\n");
+      finish (3);
+    }
+  post (kCGEventLeftMouseDown, p, 0.06);
+  for (int i = 1; i <= steps; i++)
+    post (kCGEventLeftMouseDragged, CGPointMake (p.x + (end.x - p.x) * i / steps, p.y + (end.y - p.y) * i / steps), 0.016);
+  pump (0.3);
+  post (kCGEventLeftMouseUp, end, 0.4);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -318,6 +350,8 @@ main (int argc, char **argv)
         NSString *command = @(argv[i]);
         if ([command isEqual:@"axlist"])
           ax_window (command);
+        else if ([command hasPrefix:@"move,"])
+          drag_inside (argv[i]);
         else if ([command hasPrefix:@"ax,"])
           {
             double x, y, w, h;

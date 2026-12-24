@@ -957,6 +957,34 @@ terminal_macos_window_set_placed(void* window)
   g_object_set_data(G_OBJECT(window), placed_key, GINT_TO_POINTER(true));
 }
 
+void
+terminal_macos_window_place_at(void* window,
+                               int x,
+                               int y)
+{
+  int width, height;
+  gtk_window_get_size(GTK_WINDOW(window), &width, &height);
+  GdkRectangle area;
+  auto const display = gtk_widget_get_display(GTK_WIDGET(window));
+  gdk_monitor_get_workarea(gdk_display_get_monitor_at_point(display, x, y), &area);
+  x = std::clamp(x - width / 2, area.x, std::max(area.x, area.x + area.width - width));
+  y = std::clamp(y - 23, area.y, std::max(area.y, area.y + area.height - height));
+  terminal_macos_window_set_placed(window);
+  gtk_window_move(GTK_WINDOW(window), x, y);
+}
+
+void*
+terminal_macos_window_below_pointer(void* icon)
+{
+  @autoreleasepool {
+    auto const icon_window = icon ? ns_window_for(GTK_WINDOW(icon)) : nil;
+    auto const number = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation
+                          belowWindowWithWindowNumber:icon_window.visible ? icon_window.windowNumber : 0];
+    auto const window = [NSApp windowWithWindowNumber:number];
+    return window ? gtk_window_for(window) : nullptr;
+  }
+}
+
 static gboolean
 realize_hook(GSignalInvocationHint* hint,
              guint n_values,
