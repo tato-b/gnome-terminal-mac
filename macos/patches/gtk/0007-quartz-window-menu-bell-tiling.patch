@@ -1,0 +1,224 @@
+From e849e834512136a70eaf2bebb8c4fe508af2e291 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:58:43 +0400
+Subject: [PATCH] quartz: Let the application add a window menu and a bell, and
+ detect tiling
+
+Windows that something else arranged to fill a half or a quarter of the screen
+get the tiled state, so that they look like windows tiled by a window manager.
+Menus draw the shadow of the theme.
+---
+ gdk/quartz/GdkQuartzNSWindow.c | 37 ++++++++++++++++++++++++++++++++++
+ gdk/quartz/gdkdisplay-quartz.c | 13 +++++++++++-
+ gdk/quartz/gdkquartzdisplay.h  |  6 ++++++
+ gdk/quartz/gdkquartzwindow.h   |  6 ++++++
+ gdk/quartz/gdkwindow-quartz.c  | 20 ++++++++++++++++++
+ gtk/gtkwindow.c                |  8 +++++---
+ 6 files changed, 86 insertions(+), 4 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index fa17155..73e3438 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -206,6 +206,41 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_event_queue_append (gdk_display_get_default (), event);
+ }
+ 
++/* Windows that fill a half or a quarter of the screen are tiled. Usually that
++ * is because an application arranged them, but there is no way to find out.
++ */
++-(void)updateTiled
++{
++  GdkWindow *window = [[self contentView] gdkWindow];
++  GdkWindowState old_state = gdk_window_get_state (window) & GDK_WINDOW_STATE_TILED;
++  GdkWindowState state = 0;
++  NSScreen *screen = [self screen];
++
++  if (window->window_type != GDK_WINDOW_TOPLEVEL)
++    return;
++
++  if (screen && !(gdk_window_get_state (window) & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN)))
++    {
++      NSRect area = [screen visibleFrame];
++      NSRect frame = [self frame];
++      const double tolerance = 2;
++      gboolean left = fabs (NSMinX (frame) - NSMinX (area)) <= tolerance;
++      gboolean right = fabs (NSMaxX (frame) - NSMaxX (area)) <= tolerance;
++      gboolean bottom = fabs (NSMinY (frame) - NSMinY (area)) <= tolerance;
++      gboolean top = fabs (NSMaxY (frame) - NSMaxY (area)) <= tolerance;
++
++      if ((top && bottom && (left || right)) ||
++          (left && right && (top || bottom)) ||
++          ((top || bottom) && (left || right) &&
++           fabs (NSWidth (frame) - NSWidth (area) / 2) <= tolerance &&
++           fabs (NSHeight (frame) - NSHeight (area) / 2) <= tolerance))
++        state = GDK_WINDOW_STATE_TILED;
++    }
++
++  if (state != old_state)
++    gdk_synthesize_window_state (window, old_state, state);
++}
++
+ -(void)windowDidMove:(NSNotification *)aNotification
+ {
+   GdkWindow *window = [[self contentView] gdkWindow];
+@@ -222,6 +257,7 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_quartz_window_update_position (window);
+   synthesize_configure_event(window);
+ 
++  [self updateTiled];
+   [self checkSendEnterNotify];
+ }
+ 
+@@ -259,6 +295,7 @@ synthesize_configure_event(GdkWindow *window)
+   _gdk_window_update_size (window);
+   synthesize_configure_event (window);
+ 
++  [self updateTiled];
+   [self checkSendEnterNotify];
+ }
+ 
+diff --git a/gdk/quartz/gdkdisplay-quartz.c b/gdk/quartz/gdkdisplay-quartz.c
+index 868c413..0324c40 100644
+--- a/gdk/quartz/gdkdisplay-quartz.c
++++ b/gdk/quartz/gdkdisplay-quartz.c
+@@ -246,12 +246,23 @@ gdk_quartz_display_get_default_screen (GdkDisplay *display)
+   return _gdk_screen;
+ }
+ 
++static GdkQuartzBeepFunc beep_func;
++
++void
++gdk_quartz_set_beep_func (GdkQuartzBeepFunc func)
++{
++  beep_func = func;
++}
++
+ static void
+ gdk_quartz_display_beep (GdkDisplay *display)
+ {
+   g_return_if_fail (GDK_IS_DISPLAY (display));
+ 
+-  NSBeep();
++  if (beep_func)
++    beep_func ();
++  else
++    NSBeep();
+ }
+ 
+ static void
+diff --git a/gdk/quartz/gdkquartzdisplay.h b/gdk/quartz/gdkquartzdisplay.h
+index 4dbd2cb..1535267 100644
+--- a/gdk/quartz/gdkquartzdisplay.h
++++ b/gdk/quartz/gdkquartzdisplay.h
+@@ -46,6 +46,12 @@ typedef struct _GdkQuartzDisplayClass GdkQuartzDisplayClass;
+ GDK_AVAILABLE_IN_ALL
+ GType gdk_quartz_display_get_type (void);
+ 
++/* What gdk_display_beep() does instead of playing the alert sound */
++typedef void (*GdkQuartzBeepFunc) (void);
++
++GDK_AVAILABLE_IN_ALL
++void  gdk_quartz_set_beep_func (GdkQuartzBeepFunc func);
++
+ G_END_DECLS
+ 
+ #endif /* __GDK_QUARTZ_DISPLAY_H__ */
+diff --git a/gdk/quartz/gdkquartzwindow.h b/gdk/quartz/gdkquartzwindow.h
+index a90d847..1e4f6eb 100644
+--- a/gdk/quartz/gdkquartzwindow.h
++++ b/gdk/quartz/gdkquartzwindow.h
+@@ -45,6 +45,12 @@ typedef struct _GdkQuartzWindowClass GdkQuartzWindowClass;
+ GDK_AVAILABLE_IN_ALL
+ GType     gdk_quartz_window_get_type     (void);
+ 
++/* Shows the menu for right clicks on the title bar */
++typedef gboolean (*GdkQuartzWindowMenuFunc) (GdkWindow *window, GdkEvent *event);
++
++GDK_AVAILABLE_IN_ALL
++void      gdk_quartz_set_window_menu_func (GdkQuartzWindowMenuFunc func);
++
+ G_END_DECLS
+ 
+ #endif /* __GDK_QUARTZ_WINDOW_H__ */
+diff --git a/gdk/quartz/gdkwindow-quartz.c b/gdk/quartz/gdkwindow-quartz.c
+index d0d933b..f01609b 100644
+--- a/gdk/quartz/gdkwindow-quartz.c
++++ b/gdk/quartz/gdkwindow-quartz.c
+@@ -2468,6 +2468,21 @@ gdk_quartz_window_set_skip_pager_hint (GdkWindow *window,
+   /* FIXME: Implement */
+ }
+ 
++static GdkQuartzWindowMenuFunc window_menu_func;
++
++void
++gdk_quartz_set_window_menu_func (GdkQuartzWindowMenuFunc func)
++{
++  window_menu_func = func;
++}
++
++static gboolean
++gdk_quartz_window_show_window_menu (GdkWindow *window,
++                                    GdkEvent  *event)
++{
++  return window_menu_func && window_menu_func (window, event);
++}
++
+ static void
+ gdk_quartz_window_begin_resize_drag (GdkWindow     *window,
+                                      GdkWindowEdge  edge,
+@@ -3097,6 +3112,8 @@ gdk_quartz_window_set_keep_above (GdkWindow *window,
+   
+   /* Adjust normal window level by one if necessary. */
+   [impl->toplevel setLevel: level + (setting ? 1 : 0)];
++  gdk_synthesize_window_state (window, setting ? 0 : GDK_WINDOW_STATE_ABOVE,
++                               setting ? GDK_WINDOW_STATE_ABOVE : 0);
+ }
+ 
+ static void
+@@ -3117,6 +3134,8 @@ gdk_quartz_window_set_keep_below (GdkWindow *window,
+   
+   /* Adjust normal window level by one if necessary. */
+   [impl->toplevel setLevel: level - (setting ? 1 : 0)];
++  gdk_synthesize_window_state (window, setting ? 0 : GDK_WINDOW_STATE_BELOW,
++                               setting ? GDK_WINDOW_STATE_BELOW : 0);
+ }
+ 
+ /* X11 "feature" not useful in other backends. */
+@@ -3292,6 +3311,7 @@ gdk_window_impl_quartz_class_init (GdkWindowImplQuartzClass *klass)
+   impl_class->set_functions = gdk_quartz_window_set_functions;
+   impl_class->begin_resize_drag = gdk_quartz_window_begin_resize_drag;
+   impl_class->begin_move_drag = gdk_quartz_window_begin_move_drag;
++  impl_class->show_window_menu = gdk_quartz_window_show_window_menu;
+   impl_class->set_opacity = gdk_quartz_window_set_opacity;
+   impl_class->set_shadow_width = gdk_quartz_window_set_shadow_width;
+   impl_class->destroy_notify = gdk_quartz_window_destroy_notify;
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 601874c..d5d7fe0 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -6871,8 +6871,9 @@ get_shadow_width (GtkWindow *window,
+ #ifdef GDK_WINDOWING_QUARTZ
+   /* The system draws the shadow, and handles resizing at the edges. That way
+    * the window is as large as it looks, which matters for anything that
+-   * arranges windows. */
+-  if (GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (GTK_WIDGET (window))))
++   * arranges windows. Not for menus, those can have the one of the theme. */
++  if (priv->type != GTK_WINDOW_POPUP &&
++      GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (GTK_WIDGET (window))))
+     return;
+ #endif
+ 
+@@ -10482,7 +10483,8 @@ gtk_window_draw (GtkWidget *widget,
+ 
+ #ifdef GDK_WINDOWING_QUARTZ
+               /* This is the shadow, see get_shadow_width() */
+-              if (!GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (widget)))
++              if (GTK_WINDOW (widget)->priv->type == GTK_WINDOW_POPUP ||
++                  !GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (widget)))
+ #endif
+               gtk_render_background (context, cr,
+                                      window_border.left - border.left, window_border.top - border.top,
+-- 
+2.54.0 (Apple Git-157)
+

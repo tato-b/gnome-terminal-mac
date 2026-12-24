@@ -694,7 +694,7 @@ def command_line():
     gt('--preferences')
     wait(lambda: running('gnome-terminal-preferences') and pw(), 'preferences')
     close_prefs()
-    gt('-e', 'sh -c "echo old-style; sleep 3"')
+    gt('-e', 'sh -c "echo old-style; sleep 9"')
     wait(lambda: 'old-style' in text(), '-e')
 
 
@@ -975,6 +975,198 @@ def spotlight():
     wait(lambda: len(items()) == 1, 'removed', 20)
 
 
+# The look of Ubuntu 24.04, see UI-PARITY.md
+
+def title_buttons():
+    buttons = [w for w in widgets() if w.type == 'GtkButton' and w.y < 47 and w.w == 34]
+    return dict(zip(('minimize', 'maximize', 'close'), sorted(buttons, key=lambda w: w.x)))
+
+
+def near(a, b, tolerance=6):
+    return all(abs(x - y) <= tolerance for x, y in zip(a, b))
+
+
+@test
+def ubuntu_theme():
+    """Theme, icons, font, sizes, corners and shadows"""
+    reset()
+    for name, value in {'gtk-theme-name': 'Yaru', 'gtk-icon-theme-name': 'Yaru', 'gtk-font-name': 'Ubuntu Sans 11',
+                        'gtk-decoration-layout': ':minimize,maximize,close', 'gtk-titlebar-middle-click': 'lower',
+                        'gtk-titlebar-double-click': 'toggle-maximize', 'gtk-overlay-scrolling': 'TRUE'}.items():
+        got = ctl('setting', name).strip()
+        check(got == value, f'{name}: {got}')
+    header = find(type='TerminalHeaderbar')
+    check(header.h == 47, f'header bar: {header.h}')
+    w = terms()[0]
+    check([(b.w, b.h, b.x - w['w']) for b in title_buttons().values()] ==
+          [(34, 30, -120), (34, 30, -80), (34, 30, -40)], 'title buttons')
+
+    key('ctrl+shift+t')
+    time.sleep(1)
+    labels = [w for w in widgets() if w.type == 'TerminalTabLabel']
+    check(len(labels) == 2 and labels[0].h == 34 and labels[0].w == labels[1].w, 'tabs have the same size')
+    f = f'{T}/shots/tabs.png'
+    ctl('shot', active(), f)
+    p = Picture(f)
+    scale = p.w // terms()[0]['w']
+    row = [p[x * scale, 86 * scale][:3] for x in range(terms()[0]['w'])]
+    orange = [x for x, c in enumerate(row) if near(c, (0xe9, 0x54, 0x20))]
+    check(orange and labels[1].x - 12 <= orange[0] <= labels[1].x and
+          orange[-1] - orange[0] + 1 == len(orange), f'line below the active tab: {orange[:1]} {orange[-1:]}')
+    column = [near(p[orange[0] * scale, y][:3], (0xe9, 0x54, 0x20)) for y in range(80 * scale, 90 * scale)]
+    check(column.count(True) == 3 * scale, f'its height: {column.count(True) / scale}')
+    # Tabs are not rounded there
+    check(near(p[orange[0] * scale, 50 * scale], p[(orange[0] + 5) * scale, 50 * scale]), 'tab background')
+
+    size, h = terms()[0]['w'], terms()[0]['h']
+    check(p[0, 0][3] == 0 and p[p.w - 1, 0][3] == 0, 'rounded at the top')
+    check(all(p[x, y][3] == 255 for x in (0, size * scale - 1) for y in (h * scale - 1,)), 'square at the bottom')
+    edge = next(x for x in range(p.w) if p[x, 0][3] > 128) / scale
+    check(8 <= edge <= 12, f'corner radius: {edge}')
+
+    params = dict(line.split('=') for line in ctl('shadow', active()).splitlines())
+    check(params['DensityActive'] == '0.58' and params['DensityInactive'] == '0.29', f'shadow: {params}')
+
+    # As if an application had tiled it
+    ctl('frame', active(), 0, 0, 0.5, 1)
+    wait(lambda: 'DensityActive=0\n' in ctl('shadow', active()), 'no shadow when tiled')
+    time.sleep(0.5)
+    ctl('shot', active(), f)
+    check(Picture(f)[0, 0][3] == 255, 'square when tiled')
+    ctl('frame', active(), 100, 100, 700, 500)
+    wait(lambda: 'DensityActive=0.58\n' in ctl('shadow', active()), 'shadow after tiling')
+
+
+@test
+def window_animations():
+    """Open, close, maximize and minimize"""
+    reset()
+    time.sleep(0.6)
+    first = active()
+
+    frames = film('open', 900, lambda: key('ctrl+shift+n'))
+    n = active()
+    check(n != first, 'new window')
+    sizes = [f[3] for f in frames[n]]
+    size = terms()[0]['w']
+    check(sizes[0] < size / 3 and sizes[-1] == size and len(sizes) > 4, f'open: {sizes}')
+    check(frames[n][0][5] < 0.2 and frames[n][-1][5] == 1, 'fades in')
+    check(len({(w['x'], w['y']) for w in terms()}) == 2, 'windows are not at the same place')
+
+    for name in 'maximize', 'restore':
+        before = [w['w'] for w in terms() if w['n'] == n][0]
+        frames = film(name, 1400, title_buttons()['maximize'].click)
+        after = [w['w'] for w in terms() if w['n'] == n][0]
+        sizes = [f[3] for f in frames[n]]
+        check(before != after and sizes[0] == before and sizes[-1] == after and len(sizes) > 4,
+              f'{name}: {before} {after} {sizes}')
+        check(len(frames) == 3, f'{name}: old contents')
+
+    frames = film('minimize', 1600, title_buttons()['minimize'].click)
+    check(all(f[5] == 0 for f in frames[n][1:]), 'no animation of the Dock')
+    picture = next(frames[i] for i in frames if i not in (first, n))
+    check(picture[-1][3] < 60 and picture[-1][5] < 0.05, f'minimize: {picture[-1]}')
+    wait(lambda: any(w['mini'] for w in windows()), 'minimized')
+    frames = film('unminimize', 1200, lambda: ctl('unminimize'))
+    check(frames[n][-1][3:] == (size, terms()[0]['h'], 1), f'shown again: {frames[n][-1]}')
+
+    frames = film('close', 1000, title_buttons()['close'].click)
+    picture = next(frames[i] for i in frames if i not in (first, n))
+    check(abs(picture[-1][3] / size - 0.8) < 0.03 and picture[-1][5] < 0.1, f'close: {picture[-1]}')
+    check(active() == first, 'focus')
+    frames = film('after', 100, lambda: None)
+    check(list(frames) == [first], 'nothing is left')
+
+
+@test
+def window_menu():
+    """Right click on the header bar"""
+    reset()
+
+    def show():
+        ctl('mouse', active(), 'move', 1, 250, 23)
+        time.sleep(0.2)
+        for what in 'down', 'up':
+            ctl('mouse', active(), what, 3, 250, 23, '-', 1)
+        popup = wait(menus, 'window menu')[0]
+        time.sleep(0.5)
+        return [w for w in widgets(popup['n']) if w.type == 'GtkAccelLabel']
+
+    items = [w.text for w in show()]
+    check([i for i in items if 'Monitor' not in i] ==
+          ['Take Screenshot', 'Hide', 'Maximize', 'Move', 'Resize', 'Always on Top',
+           'Always on Visible Workspace', 'Close'], f'items: {items}')
+    pick('Always on Top')
+    time.sleep(0.5)
+    show()
+    ctl('winshot', menus()[0]['n'], f'{T}/shots/window-menu.png')
+    check(any(w.type == 'GtkImage' for w in widgets(menus()[0]['n'])), 'check mark')
+    pick('Maximize')
+    wait(lambda: terms()[0]['zoomed'], 'maximized')
+    time.sleep(0.5)
+    show()
+    pick('Restore')
+    wait(lambda: not terms()[0]['zoomed'], 'restored')
+    time.sleep(0.5)
+
+    # With the arrow keys
+    for item, change in ('Move', ('x', 10)), ('Resize', ('w', 10)):
+        before = terms()[0]
+        show()
+        pick(item)
+        time.sleep(0.4)
+        key('Right')
+        key('Return')
+        name, step = change
+        wait(lambda: 0 < terms()[0][name] - before[name] <= step, f'{item}: {before} {terms()[0]}', 3)
+        run('echo $((40+2))', '^42$')
+
+    show()
+    pick('Hide')
+    wait(lambda: any(w['mini'] for w in windows()), 'minimized')
+    ctl('unminimize')
+    wait(lambda: not any(w['mini'] for w in windows()), 'shown')
+    time.sleep(0.6)
+    show()
+    pick('Close')
+    wait(lambda: not running() or not terms(), 'closed')
+
+
+@test
+def dialogs():
+    """Header bars, attached dialogs and dimmed windows"""
+    reset()
+    n = active()
+    f = f'{T}/shots/dimmed.png'
+    ctl('winshot', n, f)
+    p = Picture(f)
+    x, y = p.w // 2, p.h // 2
+    normal = p[x, y][:3]
+    run('sleep 100')
+    time.sleep(0.8)
+    title_buttons()['close'].click()
+    dialog = wait(lambda: [w for w in windows() if w['type'] == 'GtkMessageDialog'], 'dialog')[0]
+    time.sleep(0.8)
+    parent = terms()[0]
+    check(abs(dialog['x'] + dialog['w'] / 2 - parent['x'] - parent['w'] / 2) <= 2 and
+          abs(dialog['y'] + dialog['h'] / 2 - parent['y'] - parent['h'] / 2) <= 2, f'centered: {dialog} {parent}')
+    ctl('winshot', n, f)
+    dark = Picture(f)[x, y][:3]
+    check(near(dark, [c * 0.7 for c in normal], 3), f'dimmed: {normal} {dark}')
+    ctl('winshot', dialog['n'], f'{T}/shots/dialog.png')
+    ctl('key', dialog['n'], '-', KEYS['Escape'])
+    wait(lambda: len(windows()) == 1, 'dialog closed')
+    time.sleep(0.8)
+    ctl('winshot', n, f)
+    check(near(Picture(f)[x, y][:3], normal, 1), 'normal again')
+
+    key('ctrl+shift+f')
+    popover = wait(lambda: [w for w in windows() if w['type'] == 'TerminalSearchPopover'], 'find')[0]
+    header = find(popover['n'], type='GtkHeaderBar')
+    check(header and header.h > 30, 'header bar')
+    ctl('winshot', popover['n'], f'{T}/shots/find.png')
+
+
 # Not run by default, as it switches the space on the screen
 def fullscreen():
     """Full screen with F11"""
@@ -995,4 +1187,5 @@ if 'fullscreen' in sys.argv:
     test(fullscreen)
 
 
-sys.exit(main())
+if __name__ == '__main__':
+    sys.exit(main())

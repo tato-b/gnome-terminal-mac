@@ -290,6 +290,11 @@ terminal_macos_early_init(void)
    */
   g_setenv("GSETTINGS_BACKEND", "keyfile", false);
 
+#ifndef TERMINAL_CLIENT
+  // All windows have a header bar, like on Wayland
+  g_setenv("GTK_CSD", "1", true);
+#endif
+
   /* All D-Bus users in this process talk to our own bus */
   gs_free char* bus = dup_bus_path();
   gs_free char* escaped = g_dbus_address_escape_value(bus);
@@ -642,6 +647,8 @@ terminal_macos_init_gtk(void)
   // do on Linux.
   auto const settings = gtk_settings_get_default();
   g_object_set(settings, "gtk-xft-dpi", 96 * PANGO_SCALE, nullptr);
+
+  terminal_macos_window_init();
 }
 
 void

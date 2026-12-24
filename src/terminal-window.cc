@@ -3146,6 +3146,11 @@ terminal_window_parse_geometry (TerminalWindow *window,
   if (!gtk_window_parse_geometry (GTK_WINDOW (window), geometry))
     return FALSE;
 
+#ifdef __APPLE__
+  if (strpbrk (geometry, "+-"))
+    terminal_macos_window_set_placed (window);
+#endif
+
   /* We won't actually get allocated at the size parsed out of the
    * geometry until the window is shown. If terminal_window_update_size()
    * is called between now and then, that could result in us getting

@@ -281,6 +281,21 @@ def add_shell_integration():
     (share / 'gnome-terminal/vte.sh').write_text(script)
 
 
+def make_terminal_icon(dest):
+    """The one of the Yaru theme, which has its own drawing for each size"""
+    iconset = dest.with_suffix('.iconset')
+    iconset.mkdir(parents=True)
+    for name, source in {'16x16': '16x16', '16x16@2x': '16x16@2x', '32x32': '32x32', '32x32@2x': '32x32@2x',
+                         '128x128': '256x256', '128x128@2x': '256x256', '256x256': '256x256',
+                         '256x256@2x': '256x256@2x', '512x512': '256x256@2x'}.items():
+        png = iconset / f'icon_{name}.png'
+        copy(ubuntu / f'icons/Yaru/{source}/apps/org.gnome.Terminal.png', png)
+        if name == '128x128':
+            run('sips', '-z', '128', '128', png)
+    run('iconutil', '-c', 'icns', '-o', dest, iconset)
+    shutil.rmtree(iconset)
+
+
 def make_icon(svg, dest):
     """Rendered from the original artwork; .icns needs all these sizes"""
     iconset = dest.with_suffix('.iconset')
@@ -297,7 +312,7 @@ def make_icon(svg, dest):
 
 def add_app_files():
     icons = args.source / 'data/icons'
-    make_icon(icons / 'hicolor_apps_scalable_org.gnome.Terminal.svg', resources / 'org.gnome.Terminal.icns')
+    make_terminal_icon(resources / 'org.gnome.Terminal.icns')
     make_icon(icons / 'hicolor_apps_scalable_org.gnome.Terminal.Preferences.svg',
               prefs / 'Resources/org.gnome.Terminal.Preferences.icns')
 

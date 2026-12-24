@@ -11,11 +11,14 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
 import traceback
+import zlib
 
 APP = os.environ['APP']
 T = os.environ['T']
@@ -120,6 +123,67 @@ def gt(*args, cwd=HOME, ok=True, **kw):
     if ok:
         check(r.returncode == 0, f'gnome-terminal {args}: {r.returncode} {r.stderr}')
     return r
+
+
+class Picture:
+    """A PNG with 8 bits per channel"""
+    def __init__(self, path):
+        with open(path, 'rb') as f:
+            data = f.read()
+        pos, idat = 8, b''
+        while pos < len(data):
+            size, kind = struct.unpack('>I4s', data[pos:pos + 8])
+            body = data[pos + 8:pos + 8 + size]
+            if kind == b'IHDR':
+                self.w, self.h, depth, color = struct.unpack('>IIBB', body[:10])
+            elif kind == b'IDAT':
+                idat += body
+            pos += size + 12
+        self.bpp = {2: 3, 6: 4}[color]
+        check(depth == 8, 'PNG with 8 bits')
+        raw, stride = zlib.decompress(idat), self.w * self.bpp
+        self.rows, last = [], bytearray(stride)
+        for y in range(self.h):
+            kind = raw[y * (stride + 1)]
+            row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+            for i in range(stride if kind else 0):
+                a = row[i - self.bpp] if i >= self.bpp else 0
+                b = last[i]
+                c = last[i - self.bpp] if i >= self.bpp else 0
+                if kind == 4:
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    add = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                else:
+                    add = (0, a, b, (a + b) // 2)[kind]
+                row[i] = (row[i] + add) & 255
+            self.rows.append(row)
+            last = row
+
+    def __getitem__(self, xy):
+        x, y = xy
+        p = tuple(self.rows[y][x * self.bpp:(x + 1) * self.bpp])
+        return p if self.bpp == 4 else (*p, 255)
+
+
+def film(name, ms, action):
+    """What the window server shows while something moves: number of the window,
+    then (time, x, y, width, height, opacity) for each change"""
+    d = f'{T}/{name}'
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    ctl('film', d, ms)
+    time.sleep(0.05)
+    action()
+    wait(lambda: os.path.exists(f'{d}/film.txt'), 'film', ms / 1000 + 10)
+    res = {}
+    with open(f'{d}/film.txt') as f:
+        for line in f:
+            t, n, *rest = line.split()
+            rest = tuple(map(float, rest))
+            frames = res.setdefault(int(n), [])
+            if not frames or frames[-1][1:] != rest:
+                frames.append((float(t), *rest))
+    return res
 
 
 def key(spec, n=None, p=ctl):

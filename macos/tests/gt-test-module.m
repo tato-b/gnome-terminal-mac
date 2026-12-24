@@ -195,6 +195,59 @@ shot_native (GtkWidget *top, const char *file)
   return [png writeToFile:[NSString stringWithUTF8String:file] atomically:YES];
 }
 
+typedef CGImageRef (*ArrayImageFunc) (CGRect, CFArrayRef, uint32_t);
+
+/* Writes what the window server shows of our windows to DIR/film.txt while
+ * something moves, and with a rectangle also pictures of that. The lines have
+ * the time in ms, number, position, size and opacity. */
+static void
+film (const char *dir, double ms, CGRect rect)
+{
+  NSString *path = [[NSString alloc] initWithUTF8String:dir];
+  dispatch_async (dispatch_get_global_queue (QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    @autoreleasepool {
+      ArrayImageFunc f = (ArrayImageFunc) dlsym (RTLD_DEFAULT, "CGWindowListCreateImageFromArray");
+      NSMutableString *log = [NSMutableString string];
+      NSMutableArray *images = [NSMutableArray array];
+      gint64 start = g_get_monotonic_time ();
+      for (;;) {
+        double now = (g_get_monotonic_time () - start) / 1000.;
+        if (now > ms)
+          break;
+        @autoreleasepool {
+          NSArray *list = [(id) CGWindowListCopyWindowInfo (kCGWindowListOptionOnScreenOnly, kCGNullWindowID) autorelease];
+          CFMutableArrayRef ids = CFArrayCreateMutable (NULL, 0, NULL);
+          for (NSDictionary *info in list) {
+            if ([info[(id) kCGWindowOwnerPID] intValue] != getpid ())
+              continue;
+            CGRect r;
+            CGRectMakeWithDictionaryRepresentation ((CFDictionaryRef) info[(id) kCGWindowBounds], &r);
+            [log appendFormat:@"%.1f %@ %g %g %g %g %.3f\n", now, info[(id) kCGWindowNumber],
+                              r.origin.x, r.origin.y, r.size.width, r.size.height,
+                              [info[(id) kCGWindowAlpha] doubleValue]];
+            CFArrayAppendValue (ids, (void *) (uintptr_t) [info[(id) kCGWindowNumber] unsignedIntValue]);
+          }
+          if (f && !CGRectIsNull (rect)) {
+            CGImageRef img = f (rect, ids, 1 << 4 /* 1x */);
+            if (img)
+              [images addObject:@[@(now), (id) img]];
+            CGImageRelease (img);
+          }
+          CFRelease (ids);
+        }
+        g_usleep (4000);
+      }
+      for (NSArray *i in images) {
+        NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithCGImage:(CGImageRef) i[1]] autorelease];
+        [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+          writeToFile:[NSString stringWithFormat:@"%@/film-%05.0f.png", path, [i[0] doubleValue]] atomically:YES];
+      }
+      [log writeToFile:[path stringByAppendingPathComponent:@"film.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+      [path release];
+    }
+  });
+}
+
 /* ---- background mode ----
  *
  * Keeps the windows behind all others and never activates the app, so that the
@@ -703,6 +756,36 @@ run_command (const char *line)
   } else if (!strcmp (c, "winshot") && argc == 3) {
     NEED_TOP;
     g_string_append (out, shot_native (top, argv[2]) ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "film") && (argc == 3 || argc == 7)) {
+    film (argv[1], g_ascii_strtod (argv[2], NULL),
+          argc == 3 ? CGRectNull : CGRectMake (atoi (argv[3]), atoi (argv[4]), atoi (argv[5]), atoi (argv[6])));
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "frame") && argc == 6) {
+    /* From the top left corner of the visible part of the screen, or its size if 0 */
+    NEED_TOP;
+    NSWindow *w = native_window (top);
+    NSRect area = [[w screen] visibleFrame];
+    double width = atof (argv[4]), height = atof (argv[5]);
+    if (width <= 1) width *= area.size.width;
+    if (height <= 1) height *= area.size.height;
+    [w setFrame:NSMakeRect (NSMinX (area) + atof (argv[2]), NSMaxY (area) - atof (argv[3]) - height, width, height) display:YES];
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "shadow") && argc == 2) {
+    NEED_TOP;
+    NSDictionary *params = [native_window (top) valueForKey:@"shadowParameters"];
+    for (NSString *key in params)
+      g_string_append_printf (out, "%s=%g\n", [[key stringByReplacingOccurrencesOfString:@"com.apple.WindowShadow" withString:@""] UTF8String],
+                              [params[key] doubleValue]);
+  } else if (!strcmp (c, "setting") && argc == 2) {
+    GValue value = G_VALUE_INIT;
+    g_object_get_property (G_OBJECT (gtk_settings_get_default ()), argv[1], &value);
+    g_autofree char *str = G_VALUE_HOLDS_STRING (&value) ? g_value_dup_string (&value) : g_strdup_value_contents (&value);
+    g_string_append_printf (out, "%s\n", str);
+  } else if (!strcmp (c, "unminimize")) {
+    for (NSWindow *w in [NSApp windows])
+      if ([w isMiniaturized])
+        [w deminiaturize:nil];
+    g_string_append (out, "OK\n");
   } else if (!strcmp (c, "makekey")) {
     NEED_TOP;
     [native_window (top) makeKeyWindow];
@@ -820,6 +903,10 @@ gtk_module_init (int *argc, char ***argv)
     g_printerr ("gt-test-module: %s\n", err->message);
     return;
   }
+  const char *style = g_getenv ("GT_TEST_STYLE"); /* Dark or Light, instead of the one of the system */
+  if (style)
+    [[NSUserDefaults standardUserDefaults] setVolatileDomain:@{@"AppleInterfaceStyle": [NSString stringWithUTF8String:style]}
+                                                     forName:NSArgumentDomain];
   if (g_strcmp0 (g_getenv ("GT_TEST_FOREGROUND"), "1") != 0)
     start_background_mode ();
 

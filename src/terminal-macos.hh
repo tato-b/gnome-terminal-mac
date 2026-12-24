@@ -52,6 +52,11 @@ void terminal_macos_activate_server(void);
 /* Adjusts settings and paths in GTK and other libraries. Call after hdy_init() */
 void terminal_macos_init_gtk(void);
 
+/* Windows look and move like they do on Ubuntu */
+void terminal_macos_window_init(void);
+/* Don't look for a place for this GtkWindow, it already has one */
+void terminal_macos_window_set_placed(void* window);
+
 void terminal_macos_set_option_as_alt(TerminalMacosOptionAsAlt mode);
 
 /* Called with the new state when the user changes the system appearance */

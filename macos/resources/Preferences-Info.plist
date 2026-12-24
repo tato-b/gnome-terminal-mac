@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>gnome-terminal-preferences</string>
 	<key>CFBundleIconFile</key>
-	<string>org.gnome.Terminal.Preferences</string>
+	<string>org.gnome.Terminal.Preferences.icns</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

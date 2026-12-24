@@ -171,6 +171,9 @@ if host_machine.system() == 'darwin'
     'terminal-macos.hh',
     'terminal-macos.mm',
   )
+  app_sources += files(
+    'terminal-macos-window.mm',
+  )
 endif
 
 # Flags

@@ -1,0 +1,144 @@
+From 2017e35654d3f9cefb1cff8bdea289c1424c6342 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:15:12 +0400
+Subject: [PATCH] quartz: Write the names of keys like everywhere else
+
+As Shift+Ctrl+T, and not with the symbols of the menu bar. The command key has
+no other name.
+---
+ gtk/gtkaccellabel.c | 98 +--------------------------------------------
+ 1 file changed, 1 insertion(+), 97 deletions(-)
+
+diff --git a/gtk/gtkaccellabel.c b/gtk/gtkaccellabel.c
+index 2f6e901..d3c2e3f 100644
+--- a/gtk/gtkaccellabel.c
++++ b/gtk/gtkaccellabel.c
+@@ -172,7 +172,6 @@ gtk_accel_label_class_init (GtkAccelLabelClass *class)
+   class->signal_quote1 = g_strdup ("<:");
+   class->signal_quote2 = g_strdup (":>");
+ 
+-#ifndef GDK_WINDOWING_QUARTZ
+   /* This is the text that should appear next to menu accelerators
+    * that use the shift key. If the text on this key isn't typically
+    * translated on keyboards used for your language, don't translate
+@@ -192,17 +191,6 @@ gtk_accel_label_class_init (GtkAccelLabelClass *class)
+    */
+   class->mod_name_alt = g_strdup (C_("keyboard label", "Alt"));
+   class->mod_separator = g_strdup ("+");
+-#else /* GDK_WINDOWING_QUARTZ */
+-
+-  /* U+21E7 UPWARDS WHITE ARROW */
+-  class->mod_name_shift = g_strdup ("\xe2\x87\xa7");
+-  /* U+2303 UP ARROWHEAD */
+-  class->mod_name_control = g_strdup ("\xe2\x8c\x83");
+-  /* U+2325 OPTION KEY */
+-  class->mod_name_alt = g_strdup ("\xe2\x8c\xa5");
+-  class->mod_separator = g_strdup ("");
+-
+-#endif /* GDK_WINDOWING_QUARTZ */
+ 
+   props[PROP_ACCEL_CLOSURE] =
+     g_param_spec_boxed ("accel-closure",
+@@ -686,90 +674,6 @@ append_without_underscores (GString *s,
+     }
+ }
+ 
+-/* On Mac, if the key has symbolic representation (e.g. arrow keys),
+- * append it to gstring and return TRUE; otherwise return FALSE.
+- * See http://docs.info.apple.com/article.html?path=Mac/10.5/en/cdb_symbs.html 
+- * for the list of special keys. */
+-static gboolean
+-append_keyval_symbol (guint    accelerator_key,
+-                      GString *gstring)
+-{
+-#ifdef GDK_WINDOWING_QUARTZ
+-  switch (accelerator_key)
+-  {
+-  case GDK_KEY_Return:
+-    /* U+21A9 LEFTWARDS ARROW WITH HOOK */
+-    g_string_append (gstring, "\xe2\x86\xa9");
+-    return TRUE;
+-
+-  case GDK_KEY_ISO_Enter:
+-    /* U+2324 UP ARROWHEAD BETWEEN TWO HORIZONTAL BARS */
+-    g_string_append (gstring, "\xe2\x8c\xa4");
+-    return TRUE;
+-
+-  case GDK_KEY_Left:
+-    /* U+2190 LEFTWARDS ARROW */
+-    g_string_append (gstring, "\xe2\x86\x90");
+-    return TRUE;
+-
+-  case GDK_KEY_Up:
+-    /* U+2191 UPWARDS ARROW */
+-    g_string_append (gstring, "\xe2\x86\x91");
+-    return TRUE;
+-
+-  case GDK_KEY_Right:
+-    /* U+2192 RIGHTWARDS ARROW */
+-    g_string_append (gstring, "\xe2\x86\x92");
+-    return TRUE;
+-
+-  case GDK_KEY_Down:
+-    /* U+2193 DOWNWARDS ARROW */
+-    g_string_append (gstring, "\xe2\x86\x93");
+-    return TRUE;
+-
+-  case GDK_KEY_Page_Up:
+-    /* U+21DE UPWARDS ARROW WITH DOUBLE STROKE */
+-    g_string_append (gstring, "\xe2\x87\x9e");
+-    return TRUE;
+-
+-  case GDK_KEY_Page_Down:
+-    /* U+21DF DOWNWARDS ARROW WITH DOUBLE STROKE */
+-    g_string_append (gstring, "\xe2\x87\x9f");
+-    return TRUE;
+-
+-  case GDK_KEY_Home:
+-    /* U+2196 NORTH WEST ARROW */
+-    g_string_append (gstring, "\xe2\x86\x96");
+-    return TRUE;
+-
+-  case GDK_KEY_End:
+-    /* U+2198 SOUTH EAST ARROW */
+-    g_string_append (gstring, "\xe2\x86\x98");
+-    return TRUE;
+-
+-  case GDK_KEY_Escape:
+-    /* U+238B BROKEN CIRCLE WITH NORTHWEST ARROW */
+-    g_string_append (gstring, "\xe2\x8e\x8b");
+-    return TRUE;
+-
+-  case GDK_KEY_BackSpace:
+-    /* U+232B ERASE TO THE LEFT */
+-    g_string_append (gstring, "\xe2\x8c\xab");
+-    return TRUE;
+-
+-  case GDK_KEY_Delete:
+-    /* U+2326 ERASE TO THE RIGHT */
+-    g_string_append (gstring, "\xe2\x8c\xa6");
+-    return TRUE;
+-
+-  default:
+-    return FALSE;
+-  }
+-#else /* !GDK_WINDOWING_QUARTZ */
+-  return FALSE;
+-#endif
+-}
+-
+ gchar *
+ _gtk_accel_label_class_get_accelerator_label (GtkAccelLabelClass *klass,
+ 					      guint               accelerator_key,
+@@ -907,7 +811,7 @@ _gtk_accel_label_class_get_accelerator_label (GtkAccelLabelClass *klass,
+ 	  break;
+ 	}
+     }
+-  else if (!append_keyval_symbol (accelerator_key, gstring))
++  else
+     {
+       gchar *tmp;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

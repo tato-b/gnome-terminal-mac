@@ -428,8 +428,14 @@ terminal_app_theme_variant_changed_cb (GSettings   *settings,
 
   auto const app = terminal_app_get();
 #ifdef __APPLE__
+#ifdef TERMINAL_PREFERENCES
+  /* The setting is for terminal windows only on Ubuntu 24.04 */
+  auto const dark = terminal_macos_get_system_is_dark();
+  (void)theme;
+#else
   auto const dark = theme == TERMINAL_THEME_VARIANT_DARK ||
     (theme == TERMINAL_THEME_VARIANT_SYSTEM && terminal_macos_get_system_is_dark());
+#endif
   hdy_style_manager_set_color_scheme(app->style_manager,
                                      dark ? HDY_COLOR_SCHEME_FORCE_DARK : HDY_COLOR_SCHEME_FORCE_LIGHT);
   terminal_macos_set_dark(dark);

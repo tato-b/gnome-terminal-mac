@@ -39,7 +39,7 @@
 	<key>CFBundleExecutable</key>
 	<string>gnome-terminal-server</string>
 	<key>CFBundleIconFile</key>
-	<string>org.gnome.Terminal</string>
+	<string>org.gnome.Terminal.icns</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
