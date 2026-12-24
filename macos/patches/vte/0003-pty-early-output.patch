@@ -1,0 +1,98 @@
+From cbc90f4b35766f9f2dcaf0bd1c38d8826ab953d0 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:49:01 +0400
+Subject: [PATCH] pty: Set up the PTY before the program starts on macOS
+
+On BSD, changing the attributes from the side of the terminal discards everything
+that was written until then, which lost the output of fast programs. And macOS
+doesn't let the terminal set the size before the other side is open, so they
+started without one. Do both in the child, before it runs the program, and change
+the UTF-8 flag from its side of the PTY later.
+---
+ src/pty.cc | 41 +++++++++++++++++++++++++++++++++++++++--
+ src/pty.hh |  3 +++
+ 2 files changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/src/pty.cc b/src/pty.cc
+index 6a1098f..164cf1e 100644
+--- a/src/pty.cc
++++ b/src/pty.cc
+@@ -156,6 +156,25 @@ Pty::get_peer(bool cloexec) const noexcept
+ 
+         assert(bool(peer_fd));
+ 
++#if defined(IUTF8) && !defined(__linux__)
++        /* Set this from here, see Pty::set_utf8(). If the terminal is not in
++         * UTF-8 mode, it is changed later.
++         */
++        struct termios tio;
++        if (tcgetattr(peer_fd.get(), &tio) == 0) {
++                tio.c_iflag |= IUTF8;
++                tcsetattr(peer_fd.get(), TCSANOW, &tio);
++        }
++
++        /* Nor can the size be set from the other side before this was opened */
++        if (m_rows > 0 && m_columns > 0) {
++                struct winsize size{};
++                size.ws_row = m_rows;
++                size.ws_col = m_columns;
++                ioctl(peer_fd.get(), TIOCSWINSZ, &size);
++        }
++#endif
++
+ #if defined(__sun) && defined(HAVE_STROPTS_H)
+         /* See https://illumos.org/man/7i/streamio */
+         if (isastream (peer_fd.get()) == 1) {
+@@ -289,6 +308,8 @@ Pty::set_size(int rows,
+ 	memset(&size, 0, sizeof(size));
+ 	size.ws_row = rows > 0 ? rows : 24;
+ 	size.ws_col = columns > 0 ? columns : 80;
++        m_rows = size.ws_row;
++        m_columns = size.ws_col;
+ 	_vte_debug_print(vte::debug::category::PTY,
+ 			"Setting size on fd {} to ({},{})",
+ 			master, columns, rows);
+@@ -561,8 +582,24 @@ Pty::set_utf8(bool utf8) const noexcept
+         }
+ 
+         /* Only set the flag if it changes */
+-        if (saved_cflag != tio.c_iflag &&
+-            tcsetattr(fd(), TCSANOW, &tio) == -1) {
++        if (saved_cflag == tio.c_iflag)
++                return true;
++
++        auto tio_fd = fd();
++#ifndef __linux__
++        /* On BSD, and so on macOS, this ioctl discards all input and output if it
++         * is used on this side of the PTY. That lost what fast programs write
++         * before the terminal gets here.
++         */
++        auto peer_fd = vte::libc::FD{};
++        if (auto const name = ptsname(fd()); name != nullptr) {
++                peer_fd = ::open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
++                if (peer_fd)
++                        tio_fd = peer_fd.get();
++        }
++#endif
++
++        if (tcsetattr(tio_fd, TCSANOW, &tio) == -1) {
+                 auto errsv = vte::libc::ErrnoSaver{};
+                 _vte_debug_print(vte::debug::category::PTY,
+                                  "{} failed: {}",
+diff --git a/src/pty.hh b/src/pty.hh
+index 2dc8ac9..d312af9 100644
+--- a/src/pty.hh
++++ b/src/pty.hh
+@@ -32,6 +32,9 @@ private:
+         mutable volatile int m_refcount{1};
+         vte::libc::FD m_pty_fd{};
+         VtePtyFlags m_flags{VTE_PTY_DEFAULT};
++        /* The last size, see get_peer() */
++        mutable int m_rows{0};
++        mutable int m_columns{0};
+ 
+ public:
+         constexpr Pty(vte::libc::FD&& fd,
+-- 
+2.54.0 (Apple Git-157)
+

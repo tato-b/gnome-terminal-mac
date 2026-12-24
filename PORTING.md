@@ -218,13 +218,10 @@ whose checksums are in `macos/deps.sh`.
 | gtk 0010 | Work area from the application; windows that something else maximized count as maximized |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
+| vte 0003 | Fast programs lost output that they wrote within milliseconds, and saw a wrong size of the terminal |
 
 ## Known limitations
 
-- If a command prints something within milliseconds after its window opens, like
-  `gnome-terminal -- sh -c 'echo x; sleep 9'`, that output is sometimes lost. Not yet
-  understood. Shells take longer to start. Because of this, the tests `command_line`
-  and `exit_actions` fail now and then.
 - Panels of other apps that stay on top in full screen cover a part of the terminal
   there. Full screen always uses the whole screen.
 - **Screen readers.** GTK 3 has no accessibility support on macOS, so VoiceOver
@@ -264,9 +261,10 @@ links are recorded instead of opened.
 `resize_edges` is different. Events that are sent to the app skip how the system
 finds the window under the pointer and what it does at the edges, so this test moves
 the real pointer, with `macos/tests/pointer.m`. That takes a minute, with the window in
-front, and then the pointer and the focus go back. It is skipped if somebody uses the
-mouse, if the terminal that runs it may not control the computer (System Settings >
-Privacy & Security > Accessibility), or with `GT_TEST_POINTER=0`.
+front, and then the pointer and the focus go back. It never clicks on windows of other
+apps. It is skipped if somebody used the mouse or the keyboard in the last 20 seconds,
+if the terminal that runs it may not control the computer (System Settings > Privacy &
+Security > Accessibility), or with `GT_TEST_POINTER=0`.
 
 `fullscreen` only runs when asked for, because the screen switches to another space.
 

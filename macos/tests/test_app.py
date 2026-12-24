@@ -793,6 +793,34 @@ def command_line():
 
 
 @test
+def early_output():
+    """Nothing is lost of what a command writes right after its window opens"""
+    reset()
+    first, count = active(), int(os.environ.get('GT_TEST_REPEAT', 30))
+    lost = []
+    for i in range(count):
+        gt('--', 'sh', '-c', f'echo early-{i}; exec cat')
+        n = wait(lambda: next((w['n'] for w in terms() if w['n'] != first), None), 'window')
+        end = time.time() + 1.5
+        while f'early-{i}' not in text(n) and time.time() < end:
+            time.sleep(0.05)
+        if f'early-{i}' not in text(n):
+            lost.append(i)
+        key('ctrl+d', n)
+        wait(lambda: len(terms()) == 1, 'closed')
+    check(not lost, f'{len(lost)} of {count} windows lost it')
+    # The settings have to be there as early
+    for i in range(count):
+        gt('--geometry=100x30', '--', 'sh', '-c', 'stty -a; echo done; exec cat')
+        n = wait(lambda: next((w['n'] for w in terms() if w['n'] != first), None), 'window')
+        wait(lambda: 'done' in text(n), 'settings')
+        check('30 rows; 100 columns' in text(n), f'{i}: size: {text(n)}')
+        check(re.search('[ \\n]iutf8', text(n)), f'{i}: UTF-8 mode: {text(n)}')
+        key('ctrl+d', n)
+        wait(lambda: len(terms()) == 1, 'closed')
+
+
+@test
 def config_files():
     """Loading the configuration of windows"""
     reset()
