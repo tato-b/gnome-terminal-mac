@@ -3,7 +3,8 @@
 #
 #   macos/build.sh             everything; the app ends up in build/macos
 #   macos/build.sh --install   also copies it to ~/Applications and links the
-#                              gnome-terminal command into ~/.local/bin
+#                              gnome-terminal command into ~/.local/bin, and
+#                              its manual page into ~/.local/share/man
 #
 # Environment:
 #   SIGN_IDENTITY   code signing identity from your keychain (default: ad-hoc)
@@ -19,7 +20,7 @@ install=no
 for arg; do
   case $arg in
     --install) install=yes ;;
-    -h|--help) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) die "Unknown argument: $arg" ;;
   esac
 done
@@ -77,6 +78,10 @@ if [ "$install" = yes ]; then
   rm -rf "${dir:?}/${APP_NAME:?}.app"
   ditto "$APP" "$dir/$APP_NAME.app"
   ln -sf "$dir/$APP_NAME.app/Contents/MacOS/gnome-terminal" "$bin/gnome-terminal"
+  # man looks next to the directories in $PATH
+  man=${bin%/*}/share/man/man1
+  mkdir -p "$man"
+  ln -sf "$dir/$APP_NAME.app/Contents/Resources/share/man/man1/gnome-terminal.1" "$man/gnome-terminal.1"
   # Makes Finder and the Services menu notice it
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dir/$APP_NAME.app"
   say "Installed $dir/$APP_NAME.app and $bin/gnome-terminal"
