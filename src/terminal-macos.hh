@@ -87,6 +87,9 @@ gboolean terminal_macos_server_init(char const* app_id,
 /* Cocoa integration, after gtk_init() */
 void terminal_macos_server_setup_app(GApplication* app);
 
+/* A client has asked for a terminal, and will now bring the app to the front */
+void terminal_macos_client_request(void);
+
 /* Lets macOS add the list of windows to the menu with that title */
 void terminal_macos_set_window_menu(char const* title);
 

@@ -1328,6 +1328,16 @@ search_start(void)
 
 /* Cocoa */
 
+#define CLIENT_REQUEST_TIMEOUT_US (3 * G_USEC_PER_SEC)
+
+static gint64 last_client_request = -CLIENT_REQUEST_TIMEOUT_US;
+
+void
+terminal_macos_client_request(void)
+{
+  last_client_request = g_get_monotonic_time();
+}
+
 @interface GnomeTerminalDelegate : NSObject <NSApplicationDelegate>
 @end
 
@@ -1357,7 +1367,9 @@ search_start(void)
     break;
   }
 
-  if (!have_window)
+  /* This is also called when a client brings the app to the front. Its terminal
+   * may be gone already if the command was quick, don't open another one. */
+  if (!have_window && g_get_monotonic_time() - last_client_request > CLIENT_REQUEST_TIMEOUT_US)
     terminal_macos_new_terminal(nullptr, nullptr, false);
   return NO;
 }

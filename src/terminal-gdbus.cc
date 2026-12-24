@@ -18,6 +18,9 @@
 #include "config.h"
 
 #include "terminal-gdbus.hh"
+#ifdef __APPLE__
+#include "terminal-macos.hh"
+#endif
 
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -384,6 +387,10 @@ terminal_factory_impl_create_instance (TerminalFactory *factory,
                                        GVariant *options)
 {
   TerminalApp *app = terminal_app_get ();
+
+#ifdef __APPLE__
+  terminal_macos_client_request ();
+#endif
 
   /* If a parent screen is specified, use that to fill in missing information */
   TerminalScreen *parent_screen = nullptr;
