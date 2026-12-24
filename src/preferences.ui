@@ -234,6 +234,9 @@
         <col id="0" translatable="yes" comments="This is the name of a colour scheme">Solarized</col>
       </row>
       <row>
+        <col id="0" translatable="yes" comments="This is the name of a color scheme">Adwaita</col>
+      </row>
+      <row>
         <col id="0" translatable="yes" comments="This is the name of a colour scheme">Custom</col>
       </row>
     </data>

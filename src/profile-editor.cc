@@ -184,6 +184,11 @@ static const TerminalColorScheme color_schemes[] = {
     COLOR (0xd0, 0xcf, 0xcc), /* Palette entry 7 */
     COLOR (0x17, 0x14, 0x21)  /* Palette entry 0 */
   },
+  /* Translators: "Adwaita" is the name of a color scheme, "dark" can be translated */
+  { N_("Adwaita dark"),
+    COLOR (0xff, 0xff, 0xff),
+    COLOR (0x1c, 0x1c, 0x1f)
+  },
   /* Translators: "Tango" is the name of a colour scheme, "light" can be translated */
   { N_("Tango light"),
     COLOR (0x2e, 0x34, 0x36),
@@ -216,6 +221,7 @@ enum
   TERMINAL_PALETTE_XTERM     = 3,
   TERMINAL_PALETTE_RXVT      = 4,
   TERMINAL_PALETTE_SOLARIZED = 5,
+  TERMINAL_PALETTE_ADWAITA   = 6,
   TERMINAL_PALETTE_N_BUILTINS
 };
 
@@ -339,6 +345,26 @@ static const GdkRGBA terminal_palettes[TERMINAL_PALETTE_N_BUILTINS][TERMINAL_PAL
     COLOR (0x6c, 0x71, 0xc4),  /* 13: violet  */
     COLOR (0x93, 0xa1, 0xa1),  /* 14: base1   */
     COLOR (0xfd, 0xf6, 0xe3)   /* 15: base3   */
+  },
+
+  /* Adwaita palette, as used by newer GNOME terminals */
+  {
+    COLOR (0x24, 0x1f, 0x31),
+    COLOR (0xc0, 0x1c, 0x28),
+    COLOR (0x2e, 0xc2, 0x7e),
+    COLOR (0xf5, 0xc2, 0x11),
+    COLOR (0x1e, 0x78, 0xe4),
+    COLOR (0x98, 0x41, 0xbb),
+    COLOR (0x0a, 0xb9, 0xdc),
+    COLOR (0xc0, 0xbf, 0xbc),
+    COLOR (0x5e, 0x5c, 0x64),
+    COLOR (0xed, 0x33, 0x3b),
+    COLOR (0x57, 0xe3, 0x89),
+    COLOR (0xf8, 0xe4, 0x5c),
+    COLOR (0x51, 0xa1, 0xff),
+    COLOR (0xc0, 0x61, 0xcb),
+    COLOR (0x4f, 0xd2, 0xfd),
+    COLOR (0xf6, 0xf5, 0xf4)
   },
 };
 
