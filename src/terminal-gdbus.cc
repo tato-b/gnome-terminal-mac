@@ -516,6 +516,9 @@ terminal_factory_impl_create_instance (TerminalFactory *factory,
       active) {
     terminal_window_switch_screen (window, screen);
     gtk_widget_grab_focus (GTK_WIDGET (screen));
+  } else if (have_new_window) {
+    /* Otherwise a button in the info bar would get the focus, if that is shown */
+    gtk_widget_grab_focus (GTK_WIDGET (screen));
   }
 
   if (have_new_window) {

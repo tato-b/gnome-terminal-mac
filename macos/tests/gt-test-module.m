@@ -20,6 +20,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #include <dlfcn.h>
+#include <objc/runtime.h>
 #include <string.h>
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
@@ -185,6 +186,93 @@ shot_native (GtkWidget *top, const char *file)
   return [png writeToFile:[NSString stringWithUTF8String:file] atomically:YES];
 }
 
+/* ---- background mode ----
+ *
+ * Keeps the windows behind all others and never activates the app, so that the
+ * tests don't disturb whoever is using the computer. The program itself is made
+ * to believe that its window has the keyboard focus. Disabled with GT_TEST_FOREGROUND=1.
+ */
+
+static NSWindow *fake_key;
+static void (*orig_order) (id, SEL, NSWindowOrderingMode, NSInteger);
+
+static void
+set_fake_key (NSWindow *win)
+{
+  if (fake_key == win)
+    return;
+  NSWindow *old = fake_key;
+  fake_key = win;
+  if (old) {
+    [old resignKeyWindow];
+    [old release];
+  }
+  if (win) {
+    [win retain];
+    [win becomeKeyWindow];
+  }
+}
+
+static void
+bg_order (NSWindow *self, SEL cmd, NSWindowOrderingMode mode, NSInteger relative)
+{
+  if (mode == NSWindowOut) {
+    orig_order (self, cmd, mode, relative);
+    if (fake_key == self) {
+      set_fake_key (nil);
+      for (NSWindow *w in [NSApp windows])
+        if (w != self && [w isVisible] && [w canBecomeKeyWindow]) {
+          set_fake_key (w);
+          break;
+        }
+    }
+  } else
+    orig_order (self, cmd, NSWindowBelow, 0);
+}
+
+static void bg_order_front (NSWindow *self, SEL cmd, id sender) { [self orderWindow:NSWindowBelow relativeTo:0]; }
+static void bg_order_regardless (NSWindow *self, SEL cmd) { [self orderWindow:NSWindowBelow relativeTo:0]; }
+static void bg_make_key (NSWindow *self, SEL cmd) { if ([self canBecomeKeyWindow]) set_fake_key (self); }
+static void
+bg_make_key_front (NSWindow *self, SEL cmd, id sender)
+{
+  [self orderWindow:NSWindowBelow relativeTo:0];
+  [self makeKeyWindow];
+}
+static BOOL bg_is_key (NSWindow *self, SEL cmd) { return self == fake_key; }
+static id bg_key_window (id self, SEL cmd) { return fake_key; }
+static BOOL bg_yes (id self, SEL cmd) { return YES; }
+static void bg_nothing (id self, SEL cmd, BOOL arg) { }
+
+static void
+replace (Class cls, SEL sel, IMP imp)
+{
+  Method m = class_getInstanceMethod (cls, sel);
+  if (m)
+    method_setImplementation (m, imp);
+}
+
+static void
+start_background_mode (void)
+{
+  Class win = [NSWindow class], app = [NSApplication class];
+  orig_order = (void *) method_getImplementation (class_getInstanceMethod (win, @selector (orderWindow:relativeTo:)));
+  replace (win, @selector (orderWindow:relativeTo:), (IMP) bg_order);
+  replace (win, @selector (orderFront:), (IMP) bg_order_front);
+  replace (win, @selector (orderFrontRegardless), (IMP) bg_order_regardless);
+  replace (win, @selector (makeKeyWindow), (IMP) bg_make_key);
+  replace (win, @selector (makeKeyAndOrderFront:), (IMP) bg_make_key_front);
+  replace (win, @selector (isKeyWindow), (IMP) bg_is_key);
+  replace (win, @selector (isMainWindow), (IMP) bg_is_key);
+  replace (app, @selector (keyWindow), (IMP) bg_key_window);
+  replace (app, @selector (mainWindow), (IMP) bg_key_window);
+  replace (app, @selector (isActive), (IMP) bg_yes);
+  replace (app, @selector (activateIgnoringOtherApps:), (IMP) bg_nothing);
+  dispatch_async (dispatch_get_main_queue (), ^{
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  });
+}
+
 /* ---- input ---- */
 
 static NSEventModifierFlags
@@ -309,6 +397,11 @@ run_command (const char *line)
   } else if (!strcmp (c, "dump")) {
     NEED_TOP;
     dump_widget (top, top, 0, out);
+  } else if (!strcmp (c, "focus")) {
+    NEED_TOP;
+    GtkWidget *f = gtk_window_get_focus (GTK_WINDOW (top));
+    g_string_append_printf (out, "%s app_active=%d first_responder=%s\n", f ? G_OBJECT_TYPE_NAME (f) : "none",
+                            (int) [NSApp isActive], object_getClassName ([native_window (top) firstResponder]));
   } else if (!strcmp (c, "menubar")) {
     dump_menu ([NSApp mainMenu], 0, out);
   } else if (!strcmp (c, "shot") && argc == 3) {
@@ -318,11 +411,8 @@ run_command (const char *line)
     NEED_TOP;
     g_string_append (out, shot_native (top, argv[2]) ? "OK\n" : "ERR\n");
   } else if (!strcmp (c, "makekey")) {
-    /* Pretend the window became key, without taking focus from the user. */
     NEED_TOP;
-    [native_window (top) becomeKeyWindow];
-    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification
-                                                        object:native_window (top)];
+    [native_window (top) makeKeyWindow];
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "key") && argc == 4) {
     NEED_TOP;
@@ -430,6 +520,9 @@ gtk_module_init (int *argc, char ***argv)
     g_printerr ("gt-test-module: %s\n", err->message);
     return;
   }
+  if (g_strcmp0 (g_getenv ("GT_TEST_FOREGROUND"), "1") != 0)
+    start_background_mode ();
+
   g_signal_connect (service, "incoming", G_CALLBACK (incoming_cb), NULL);
   g_socket_service_start (service);
 }

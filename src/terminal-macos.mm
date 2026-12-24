@@ -945,8 +945,7 @@ stop_bus_atexit(void)
   stop_bus_at_exit = false;
 
   /* Drop the shared connection first, since stop_bus() waits for that */
-  auto const app = g_application_get_default();
-  auto const connection = app ? g_application_get_dbus_connection(app) : nullptr;
+  gs_unref_object GDBusConnection* connection = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
   if (connection) {
     g_dbus_connection_set_exit_on_close(connection, false);
     g_dbus_connection_flush_sync(connection, nullptr, nullptr);
