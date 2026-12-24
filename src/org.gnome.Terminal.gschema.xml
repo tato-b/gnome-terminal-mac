@@ -52,6 +52,13 @@
     <value nick='dark'   value='2'/>
   </enum>
 
+  <enum id='org.gnome.Terminal.MacOSOptionAsAlt'>
+    <value nick='none'  value='0'/>
+    <value nick='left'  value='1'/>
+    <value nick='right' value='2'/>
+    <value nick='both'  value='3'/>
+  </enum>
+
   <enum id='org.gnome.Terminal.ExitAction'>
     <value nick='close' value='0'/>
     <value nick='restart' value='1'/>
@@ -717,6 +724,16 @@
     <key name="theme-variant" enum="org.gnome.Terminal.ThemeVariant">
       <default>'system'</default>
       <summary>Which theme variant to use</summary>
+    </key>
+
+    <key name="macos-option-as-alt" enum="org.gnome.Terminal.MacOSOptionAsAlt">
+      <default>'both'</default>
+      <summary>Which Option keys act as Alt</summary>
+      <description>
+        On macOS, which of the Option keys act as the Alt key, for keyboard
+        shortcuts and for programs that run in the terminal. The other ones
+        type special characters, like they do in other applications.
+      </description>
     </key>
 
     <key name="new-tab-position" enum="org.gnome.Terminal.NewTabPosition">

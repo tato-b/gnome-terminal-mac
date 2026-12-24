@@ -721,6 +721,16 @@ make_default_button_clicked_cb(GtkWidget* button,
   terminal_app_make_default_terminal(terminal_app_get());
 }
 
+#ifdef __APPLE__
+static void
+prefs_close_cb (GSimpleAction *action,
+                GVariant *parameter,
+                void *user_data)
+{
+  gtk_window_close (GTK_WINDOW (reinterpret_cast<PrefData*>(user_data)->dialog));
+}
+#endif /* __APPLE__ */
+
 void
 terminal_prefs_show_preferences(GSettings* profile,
                                 char const* widget_name,
@@ -734,6 +744,7 @@ terminal_prefs_show_preferences(GSettings* profile,
   GtkWidget *theme_variant_label, *theme_variant_combo;
   GtkWidget *new_terminal_mode_label, *new_terminal_mode_combo;
   GtkWidget *new_tab_position_combo;
+  GtkWidget *option_as_alt_label, *option_as_alt_combo;
   GtkWidget *close_button, *help_button;
   GtkWidget *content_box, *general_frame, *keybindings_frame;
   GtkWidget *always_check_default_button, *make_default_button;
@@ -772,6 +783,8 @@ terminal_prefs_show_preferences(GSettings* profile,
                                        "disable-shortcuts-checkbutton", &disable_shortcuts_button,
                                        "disable-menu-accel-checkbutton", &disable_menu_accel_button,
                                        "new-tab-position-combobox", &new_tab_position_combo,
+                                       "option-as-alt-label", &option_as_alt_label,
+                                       "option-as-alt-combobox", &option_as_alt_combo,
                                        "always-check-default-checkbutton", &always_check_default_button,
                                        "make-default-button", &make_default_button,
                                        "accelerators-treeview", &tree_view,
@@ -784,6 +797,18 @@ terminal_prefs_show_preferences(GSettings* profile,
   gtk_window_set_application (GTK_WINDOW (data->dialog), GTK_APPLICATION (terminal_app_get ()));
 
   terminal_util_bind_mnemonic_label_sensitivity (dialog);
+
+#ifdef __APPLE__
+  /* Command-W, and Command-Q like in the application menu */
+  {
+    const GActionEntry close_entry = { "close-preferences", prefs_close_cb, nullptr, nullptr, nullptr };
+    const GActionEntry quit_entry = { "quit", prefs_close_cb, nullptr, nullptr, nullptr };
+    char const* const close_accels[] = { "<Primary>w", nullptr };
+    g_action_map_add_action_entries (G_ACTION_MAP (dialog), &close_entry, 1, data);
+    g_action_map_add_action_entries (G_ACTION_MAP (app), &quit_entry, 1, data);
+    gtk_application_set_accels_for_action (GTK_APPLICATION (app), "win.close-preferences", close_accels);
+  }
+#endif
 
   settings = terminal_app_get_global_settings (app);
 
@@ -850,6 +875,17 @@ terminal_prefs_show_preferences(GSettings* profile,
                    new_tab_position_combo,
                    "active-id",
                    GSettingsBindFlags(G_SETTINGS_BIND_GET | G_SETTINGS_BIND_SET));
+
+#ifdef __APPLE__
+  g_settings_bind (settings,
+                   TERMINAL_SETTING_MACOS_OPTION_AS_ALT_KEY,
+                   option_as_alt_combo,
+                   "active-id",
+                   GSettingsBindFlags(G_SETTINGS_BIND_GET | G_SETTINGS_BIND_SET));
+#else
+  gtk_widget_set_visible (option_as_alt_label, FALSE);
+  gtk_widget_set_visible (option_as_alt_combo, FALSE);
+#endif
 
   if (shell_shows_menubar) {
     gtk_widget_set_visible (disable_mnemonics_button, FALSE);

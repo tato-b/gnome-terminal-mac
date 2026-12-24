@@ -24,6 +24,8 @@
 #include <glib.h>
 #include <gio/gio.h>
 
+#include "terminal-enums.hh"
+
 /* Common to all programs */
 
 /* Must be the first call in main(). Finds the app bundle, remembers the
@@ -46,6 +48,11 @@ gboolean terminal_macos_ensure_server(char const* app_id,
 void terminal_macos_activate_server(void);
 
 #if defined(TERMINAL_SERVER) || defined(TERMINAL_PREFERENCES)
+
+/* Adjusts settings and paths in GTK and other libraries. Call after hdy_init() */
+void terminal_macos_init_gtk(void);
+
+void terminal_macos_set_option_as_alt(TerminalMacosOptionAsAlt mode);
 
 /* Called with the new state when the user changes the system appearance */
 typedef void (*TerminalMacosAppearanceFunc)(void* user_data);

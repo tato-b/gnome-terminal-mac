@@ -42,6 +42,8 @@
 
 #ifndef TERMINAL_CLIENT
 #include <gtk/gtk.h>
+#include <gdk/gdkquartz.h>
+#include <vte/vte.h>
 #endif
 
 #include "terminal-macos.hh"
@@ -56,6 +58,7 @@
 
 /* How long to wait for the app to come up */
 #define LAUNCH_TIMEOUT_US (20 * G_USEC_PER_SEC)
+#define RELAUNCH_TIMEOUT_US (3 * G_USEC_PER_SEC)
 
 static char** child_environ;
 static char* bundle_path; /* …/GNOME Terminal.app, or nullptr if not in an app */
@@ -225,8 +228,6 @@ void
 terminal_macos_early_init(void)
 {
   child_environ = g_get_environ();
-  /* Only for the tests */
-  child_environ = g_environ_unsetenv(child_environ, ENV_RUNTIME_DIR);
 
   init_directories();
   init_locale();
@@ -465,10 +466,7 @@ launch_server(char const* app_id,
     ? g_build_filename(bin_dir, "gnome-terminal-server", nullptr)
     : g_build_filename(libexec_dir, "gnome-terminal-server", nullptr);
   char const* const argv[] = { exe, "--no-window", "--app-id", app_id, nullptr };
-  gs_strfreev auto envv = g_strdupv(child_environ);
-  if (is_test_instance())
-    envv = g_environ_setenv(envv, ENV_RUNTIME_DIR, g_getenv(ENV_RUNTIME_DIR), true);
-  return spawn_detached(argv, envv, -1, error);
+  return spawn_detached(argv, child_environ, -1, error);
 }
 
 gboolean
@@ -486,13 +484,20 @@ terminal_macos_ensure_server(char const* app_id,
     if (!server_is_running(app_id)) {
       ok = launch_server(app_id, error);
 
-      auto const deadline = g_get_monotonic_time() + LAUNCH_TIMEOUT_US;
+      auto const start = g_get_monotonic_time();
+      auto const deadline = start + LAUNCH_TIMEOUT_US;
+      auto retry = start + RELAUNCH_TIMEOUT_US;
       while (ok && !server_is_running(app_id)) {
         if (g_get_monotonic_time() > deadline) {
           g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
                               "Timed out waiting for GNOME Terminal to start");
           ok = false;
           break;
+        }
+        if (g_get_monotonic_time() > retry) {
+          /* It may have been about to quit, so that it wasn't launched again */
+          ok = launch_server(app_id, error);
+          retry += RELAUNCH_TIMEOUT_US;
         }
         g_usleep(10 * 1000);
       }
@@ -561,6 +566,43 @@ terminal_macos_watch_appearance(TerminalMacosAppearanceFunc func,
                         usingBlock:^(NSNotification* notification) {
         g_idle_add(appearance_changed_idle_cb, nullptr);
       }] retain];
+}
+
+void
+terminal_macos_init_gtk(void)
+{
+  // The libraries look for their translations where they have been installed
+  // when the app was built. They set that up when first used, so this needs to
+  // come after that.
+  auto const klass = g_type_class_ref(VTE_TYPE_TERMINAL);
+  g_type_class_unref(klass);
+  for (auto const domain : {"gtk30", "gtk30-properties", "vte-2.91", "libhandy", "glib20"}) {
+    bindtextdomain(domain, terminal_macos_get_localedir());
+    bind_textdomain_codeset(domain, "UTF-8");
+  }
+
+  // GTK uses 72 dpi here, but one point is 1/72 inch only on paper: everywhere
+  // else it assumes 96 dpi. Use that, so that font sizes mean the same as they
+  // do on Linux, and keep the size of the text in the user interface.
+  auto const settings = gtk_settings_get_default();
+  gs_free char* font_name = nullptr;
+  g_object_get(settings, "gtk-font-name", &font_name, nullptr);
+  auto const desc = pango_font_description_from_string(font_name ? font_name : "");
+  auto const size = pango_font_description_get_size(desc);
+  if (size > 0 && !pango_font_description_get_size_is_absolute(desc)) {
+    pango_font_description_set_size(desc, size * 72 / 96);
+    gs_free char* new_font_name = pango_font_description_to_string(desc);
+    g_object_set(settings, "gtk-font-name", new_font_name, nullptr);
+  }
+  pango_font_description_free(desc);
+  g_object_set(settings, "gtk-xft-dpi", 96 * PANGO_SCALE, nullptr);
+}
+
+void
+terminal_macos_set_option_as_alt(TerminalMacosOptionAsAlt mode)
+{
+  gdk_quartz_set_option_is_alt((mode & TERMINAL_MACOS_OPTION_AS_ALT_LEFT) != 0,
+                               (mode & TERMINAL_MACOS_OPTION_AS_ALT_RIGHT) != 0);
 }
 
 void
@@ -1191,7 +1233,7 @@ terminal_macos_add_proxy_env(void (*set_env)(GHashTable*, char const*, char*),
     break;
   }
 
-  if (!have_window && open_window_on_launch)
+  if (!have_window)
     terminal_macos_new_terminal(nullptr, nullptr, false);
   return NO;
 }

@@ -167,6 +167,7 @@ struct _TerminalApp
   int n_clipboard_targets;
 
   GWeakRef prefs_process_ref;
+  bool prefs_process_launching;
 
 #endif /* TERMINAL_SERVER */
 
@@ -407,6 +408,16 @@ terminal_app_remove_profile (TerminalApp *app,
   gs_free char *uuid = terminal_settings_list_dup_uuid_from_child (app->profiles_list, profile);
   terminal_settings_list_remove_child (app->profiles_list, uuid);
 }
+
+#ifdef __APPLE__
+static void
+option_as_alt_changed_cb (GSettings  *settings,
+                          const char *key,
+                          void       *user_data)
+{
+  terminal_macos_set_option_as_alt (TerminalMacosOptionAsAlt(g_settings_get_enum (settings, key)));
+}
+#endif
 
 static void
 terminal_app_theme_variant_changed_cb (GSettings   *settings,
@@ -871,14 +882,16 @@ launch_prefs_cb(GObject* source,
                 void* user_data)
 {
   auto const data = reinterpret_cast<PrefsLaunchData*>(user_data);
-  auto const app = reinterpret_cast<TerminalApp*>(g_weak_ref_get(&data->app_ref));
+  gs_unref_object auto app = reinterpret_cast<TerminalApp*>(g_weak_ref_get(&data->app_ref));
 
   // @process holds a ref on itself via the g_subprocess_wait_async() call,
   // so we only keep a weak ref that gets cleared when the process exits.
   gs_free_error GError* error = nullptr;
   gs_unref_object auto process = terminal_prefs_process_new_finish(result, &error);
-  if (app)
-    g_weak_ref_init(&app->prefs_process_ref, process);
+  if (app) {
+    app->prefs_process_launching = false;
+    g_weak_ref_set(&app->prefs_process_ref, process);
+  }
 
   if (process) {
     _terminal_debug_print(TERMINAL_DEBUG_BRIDGE,
@@ -1131,6 +1144,10 @@ terminal_app_constructed(GObject *object)
 
 #endif /* TERMINAL_SERVER */
 
+#ifdef __APPLE__
+  terminal_macos_init_gtk ();
+#endif
+
   app->style_manager = hdy_style_manager_get_default();
 
   auto const gtk_settings = gtk_settings_get_default ();
@@ -1147,6 +1164,13 @@ terminal_app_constructed(GObject *object)
                    gtk_settings);
 #ifdef __APPLE__
   terminal_macos_watch_appearance (system_appearance_changed_cb, app);
+
+  option_as_alt_changed_cb (app->global_settings,
+                            TERMINAL_SETTING_MACOS_OPTION_AS_ALT_KEY, nullptr);
+  g_signal_connect (app->global_settings,
+                    "changed::" TERMINAL_SETTING_MACOS_OPTION_AS_ALT_KEY,
+                    G_CALLBACK (option_as_alt_changed_cb),
+                    nullptr);
 #endif
 
 #ifdef TERMINAL_SERVER
@@ -1561,7 +1585,8 @@ terminal_app_edit_preferences(TerminalApp* app,
                                 uuid,
                                 hint,
                                 timestamp);
-  } else {
+  } else if (!app->prefs_process_launching) {
+    app->prefs_process_launching = true;
     terminal_prefs_process_new_async(nullptr, // cancellable,
                                      GAsyncReadyCallback(launch_prefs_cb),
                                      prefs_launch_data_new(app, uuid, hint, timestamp));

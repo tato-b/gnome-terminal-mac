@@ -909,6 +909,21 @@ terminal_screen_set_property (GObject *object,
     }
 }
 
+#ifdef __APPLE__
+static gboolean
+terminal_screen_key_press_event (GtkWidget *widget,
+                                 GdkEventKey *event)
+{
+  /* The Command key is for shortcuts only. If there is none for this key, don't
+   * pass it on to the program in the terminal as if it was a Meta key.
+   */
+  if (event->state & GDK_MOD2_MASK)
+    return TRUE;
+
+  return GTK_WIDGET_CLASS (terminal_screen_parent_class)->key_press_event (widget, event);
+}
+#endif /* __APPLE__ */
+
 static void
 terminal_screen_class_init (TerminalScreenClass *klass)
 {
@@ -929,6 +944,9 @@ terminal_screen_class_init (TerminalScreenClass *klass)
   widget_class->button_press_event = terminal_screen_button_press;
   widget_class->popup_menu = terminal_screen_popup_menu;
   widget_class->hierarchy_changed = terminal_screen_hierarchy_changed;
+#ifdef __APPLE__
+  widget_class->key_press_event = terminal_screen_key_press_event;
+#endif
 
   terminal_class->child_exited = terminal_screen_child_exited;
 
