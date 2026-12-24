@@ -1,0 +1,866 @@
+From 402eeb12f4b9447c67a964a25dff7d5bae85dfea Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 17:06:55 +0400
+Subject: [PATCH] quartz: Resize windows without a system title bar at their
+ edges
+
+Quartz showed the cursors for it, but never got the events that follow the
+button press, because GDK keeps them. And these windows can only be resized
+from inside, on a few pixels. So GDK does it, also from an area around the
+window that is as wide as on other platforms, and in the steps that the window
+asks for. Windows with a system title bar get the missing events.
+---
+ gdk/quartz/GdkQuartzNSWindow.c      | 330 ++++++++++++++++++++++++++--
+ gdk/quartz/GdkQuartzNSWindow.h      |  11 +
+ gdk/quartz/gdkdevice-core-quartz.c  |   6 +-
+ gdk/quartz/gdkevents-quartz.c       |  80 ++++++-
+ gdk/quartz/gdkinternal-quartz.h     |   5 +
+ gdk/quartz/gdkquartz-cocoa-access.h |   7 +
+ gdk/quartz/gdkquartzwindow.h        |  16 ++
+ gdk/quartz/gdkwindow-quartz.c       |  91 +++++++-
+ gdk/quartz/gdkwindow-quartz.h       |   3 +
+ gtk/gtkwindow.c                     |  32 +++
+ 10 files changed, 539 insertions(+), 42 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index 73e3438..d17f0b0 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -23,6 +23,166 @@
+ #include "gdkprivate-quartz.h"
+ #include "gdkinternal-quartz.h"
+ #include "gdkquartzdnd.h"
++#include "gdkquartz-cocoa-access.h"
++#include "gdkdisplayprivate.h"
++
++/* The area around a window without a system title bar where it can be resized.
++ * On other platforms this is a part of the window, together with its shadow.
++ * Here the shadow is from the system, so that the window is as large as it
++ * looks, and Quartz only resizes from outside if the title bar is its own.
++ */
++@interface GdkQuartzResizeBorderView : NSView
++@end
++
++@implementation GdkQuartzResizeBorderView
++
++-(gint)edge
++{
++  GdkQuartzNSWindow *window = (GdkQuartzNSWindow *)[[self window] parentWindow];
++  NSRect frame = [window frame];
++  NSPoint point = [NSEvent mouseLocation];
++
++  if (!window)
++    return -1;
++
++  /* What the window leaves of its inside is at its round corners */
++  return [window resizeEdgeAtX:point.x - NSMinX (frame) y:NSMaxY (frame) - point.y inside:20];
++}
++
++-(void)updateCursor
++{
++  GdkQuartzNSWindow *window = (GdkQuartzNSWindow *)[[self window] parentWindow];
++
++  [([window resizeCursorInside:20] ?: [NSCursor arrowCursor]) set];
++}
++
++-(void)updateTrackingAreas
++{
++  NSTrackingArea *area;
++
++  [super updateTrackingAreas];
++  for (area in [[[self trackingAreas] copy] autorelease])
++    [self removeTrackingArea:area];
++
++  area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
++                                      options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
++                                               NSTrackingCursorUpdate | NSTrackingActiveAlways |
++                                               NSTrackingInVisibleRect)
++                                        owner:self
++                                     userInfo:nil];
++  [self addTrackingArea:area];
++  [area release];
++}
++
++-(void)cursorUpdate:(NSEvent *)event
++{
++  [self updateCursor];
++}
++
++-(void)mouseEntered:(NSEvent *)event
++{
++  [self updateCursor];
++}
++
++-(void)mouseMoved:(NSEvent *)event
++{
++  [self updateCursor];
++}
++
++-(BOOL)acceptsFirstMouse:(NSEvent *)event
++{
++  return YES;
++}
++
++-(void)mouseDown:(NSEvent *)event
++{
++  GdkQuartzNSWindow *window = (GdkQuartzNSWindow *)[[self window] parentWindow];
++  GdkSeat *seat = gdk_display_get_default_seat (gdk_display_get_default ());
++  gint edge = [self edge];
++
++  /* The first click outside of a menu closes it */
++  if (_gdk_display_get_last_device_grab (gdk_display_get_default (), gdk_seat_get_pointer (seat)))
++    {
++      _gdk_quartz_events_break_all_grabs ([event timestamp] * 1000);
++      return;
++    }
++
++  [NSApp activateIgnoringOtherApps:YES];
++  [window makeKeyAndOrderFront:nil];
++  if (edge >= 0)
++    [window beginManualResize:edge];
++}
++
++-(void)mouseDragged:(NSEvent *)event
++{
++  [(GdkQuartzNSWindow *)[[self window] parentWindow] trackManualResize];
++}
++
++-(void)mouseUp:(NSEvent *)event
++{
++  [(GdkQuartzNSWindow *)[[self window] parentWindow] endManualResize];
++  [self updateCursor];
++}
++
++@end
++
++@interface GdkQuartzResizeBorder : NSWindow
++@end
++
++@implementation GdkQuartzResizeBorder
++
++-(id)initWithFrame:(NSRect)frame
++{
++  GdkQuartzResizeBorderView *view;
++
++  self = [super initWithContentRect:frame
++                          styleMask:NSWindowStyleMaskBorderless
++                            backing:NSBackingStoreBuffered
++                              defer:NO];
++  [self setReleasedWhenClosed:YES];
++  [self setOpaque:NO];
++  [self setBackgroundColor:[NSColor clearColor]];
++  [self setHasShadow:NO];
++  [self setAnimationBehavior:NSWindowAnimationBehaviorNone];
++  [self setExcludedFromWindowsMenu:YES];
++  /* It has nothing to show, and what lists windows skips those */
++  [self setAlphaValue:0.005];
++  /* Otherwise the transparent parts would not get any */
++  [self setIgnoresMouseEvents:NO];
++
++  view = [[GdkQuartzResizeBorderView alloc] initWithFrame:NSZeroRect];
++  [self setContentView:view];
++  [view release];
++
++  return self;
++}
++
++-(BOOL)canBecomeKeyWindow
++{
++  return NO;
++}
++
++-(BOOL)canBecomeMainWindow
++{
++  return NO;
++}
++
++-(BOOL)isAccessibilityElement
++{
++  return NO;
++}
++
++-(NSString *)accessibilityRole
++{
++  return NSAccessibilityUnknownRole;
++}
++
++-(NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen
++{
++  return frame;
++}
++
++@end
+ 
+ @implementation GdkQuartzNSWindow
+ 
+@@ -60,6 +220,7 @@
+ {
+   GdkWindow *window = [[self contentView] gdkWindow];
+ 
++  [self updateResizeBorder];
+   gdk_synthesize_window_state (window, 0, 
+ 			       GDK_WINDOW_STATE_ICONIFIED);
+ }
+@@ -69,6 +230,7 @@
+   GdkWindow *window = [[self contentView] gdkWindow];
+ 
+   _gdk_quartz_window_attach_to_parent (window);
++  [self updateResizeBorder];
+ 
+   gdk_synthesize_window_state (window, GDK_WINDOW_STATE_ICONIFIED, 0);
+ }
+@@ -144,6 +306,16 @@
+       break;
+     }
+ 
++    case NSLeftMouseDown:
++      /* The press that starts to resize, see test_resize() */
++      if (inManualResize)
++        {
++          [NSApp activateIgnoringOtherApps:YES];
++          [self makeKeyAndOrderFront:nil];
++          return;
++        }
++      break;
++
+     case NSLeftMouseDragged:
+       if ([self trackManualMove] || [self trackManualResize])
+         return;
+@@ -258,6 +430,7 @@ synthesize_configure_event(GdkWindow *window)
+   synthesize_configure_event(window);
+ 
+   [self updateTiled];
++  [self updateResizeBorder];
+   [self checkSendEnterNotify];
+ }
+ 
+@@ -296,6 +469,7 @@ synthesize_configure_event(GdkWindow *window)
+   synthesize_configure_event (window);
+ 
+   [self updateTiled];
++  [self updateResizeBorder];
+   [self checkSendEnterNotify];
+ }
+ 
+@@ -422,6 +596,7 @@ synthesize_configure_event(GdkWindow *window)
+ 
+   inShowOrHide = NO;
+ 
++  [self updateResizeBorder];
+   [self checkSendEnterNotify];
+ }
+ 
+@@ -524,13 +699,12 @@ synthesize_configure_event(GdkWindow *window)
+   NSPoint mouse_location;
+   NSRect new_frame;
+   float mdx, mdy, dw, dh, dx, dy;
+-  NSSize min_size;
+ 
+   if (!inManualResize || inTrackManualResize)
+     return NO;
+ 
+   inTrackManualResize = YES;
+-  mouse_location = [self convertPointToScreen:[self mouseLocationOutsideOfEventStream]];
++  mouse_location = [NSEvent mouseLocation];
+   mdx = initialResizeLocation.x - mouse_location.x;
+   mdy = initialResizeLocation.y - mouse_location.y;
+ 
+@@ -572,28 +746,17 @@ synthesize_configure_event(GdkWindow *window)
+   new_frame.size.width += mdx * dw;
+   new_frame.size.height += mdy * dh;
+ 
+-  /* In case the resulting window would be too small reduce the
+-   * change to both size and position.
+-   */
+-  min_size = [self contentMinSize];
+-
+-  if (new_frame.size.width < min_size.width)
++  /* Not below the menu bar */
++  if (dh < 0)
+     {
+-      if (dx)
+-        new_frame.origin.x -= min_size.width - new_frame.size.width;
+-      new_frame.size.width = min_size.width;
+-    }
++      double top = NSMaxY ([([self screen] ?: [NSScreen mainScreen]) visibleFrame]);
+ 
+-  if (new_frame.size.height < min_size.height)
+-    {
+-      if (dy)
+-        new_frame.origin.y -= min_size.height - new_frame.size.height;
+-      new_frame.size.height = min_size.height;
++      if (NSMaxY (new_frame) > top && NSMaxY (initialResizeFrame) <= top)
++        new_frame.size.height -= NSMaxY (new_frame) - top;
+     }
+ 
+-  /* We could also apply aspect ratio:
+-     new_frame.size.height = new_frame.size.width / [self aspectRatio].width * [self aspectRatio].height;
+-  */
++  /* In steps, and not too small. The opposite edges stay where they are. */
++  new_frame = gdk_quartz_window_constrain_frame ([[self contentView] gdkWindow], new_frame, resizeEdge);
+ 
+   [self setFrame:new_frame display:YES];
+ 
+@@ -615,7 +778,132 @@ synthesize_configure_event(GdkWindow *window)
+   resizeEdge = edge;
+ 
+   initialResizeFrame = [self frame];
+-  initialResizeLocation = [self convertPointToScreen:[self mouseLocationOutsideOfEventStream]];
++  initialResizeLocation = [NSEvent mouseLocation];
++}
++
++-(void)endManualResize
++{
++  inManualResize = NO;
++}
++
++-(void)setResizeBorder:(gint)border corner:(gint)corner edges:(guint)edges
++{
++  resizeBorderWidth = border;
++  resizeCornerSize = corner;
++  resizeEdges = edges;
++  [self updateResizeBorder];
++}
++
++/* The edge or corner at a point, relative to the top left corner. Or -1, if it
++ * is further than @inside away from the edges.
++ */
++-(gint)resizeEdgeAtX:(double)x y:(double)y inside:(double)inside
++{
++  double width = NSWidth ([self frame]), height = NSHeight ([self frame]);
++  double corner_h = MIN (resizeCornerSize, width / 2), corner_v = MIN (resizeCornerSize, height / 2);
++  BOOL north = resizeEdges & GDK_QUARTZ_EDGE_NORTH, south = resizeEdges & GDK_QUARTZ_EDGE_SOUTH;
++  BOOL west = resizeEdges & GDK_QUARTZ_EDGE_WEST, east = resizeEdges & GDK_QUARTZ_EDGE_EAST;
++  BOOL at_north = north && y < inside, at_south = south && y >= height - inside;
++  BOOL at_west = west && x < inside, at_east = east && x >= width - inside;
++
++  if (!at_north && !at_south && !at_west && !at_east)
++    return -1;
++
++  if (north && west && x < corner_h && y < corner_v)
++    return GDK_WINDOW_EDGE_NORTH_WEST;
++  if (north && east && x >= width - corner_h && y < corner_v)
++    return GDK_WINDOW_EDGE_NORTH_EAST;
++  if (south && west && x < corner_h && y >= height - corner_v)
++    return GDK_WINDOW_EDGE_SOUTH_WEST;
++  if (south && east && x >= width - corner_h && y >= height - corner_v)
++    return GDK_WINDOW_EDGE_SOUTH_EAST;
++
++  return at_north ? GDK_WINDOW_EDGE_NORTH : at_south ? GDK_WINDOW_EDGE_SOUTH :
++         at_west ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST;
++}
++
++/* The cursor for the edge under the pointer, if any */
++-(NSCursor *)resizeCursorInside:(double)inside
++{
++  static const char *names[] = { "nw-resize", "n-resize", "ne-resize", "w-resize", "e-resize",
++                                 "sw-resize", "s-resize", "se-resize" };
++  NSRect frame = [self frame];
++  NSPoint point = [NSEvent mouseLocation];
++  gint edge = [self resizeEdgeAtX:point.x - NSMinX (frame) y:NSMaxY (frame) - point.y inside:inside];
++  NSCursor *cursor = nil;
++
++  if (edge < 0)
++    return nil;
++
++#if MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
++  if (@available (macOS 15.0, *))
++    {
++      static const NSCursorFrameResizePosition positions[] = {
++        NSCursorFrameResizePositionTopLeft, NSCursorFrameResizePositionTop,
++        NSCursorFrameResizePositionTopRight, NSCursorFrameResizePositionLeft,
++        NSCursorFrameResizePositionRight, NSCursorFrameResizePositionBottomLeft,
++        NSCursorFrameResizePositionBottom, NSCursorFrameResizePositionBottomRight
++      };
++      cursor = [NSCursor frameResizeCursorFromPosition:positions[edge]
++                                          inDirections:NSCursorFrameResizeDirectionsAll];
++    }
++#endif
++  if (!cursor)
++    {
++      GdkCursor *gdk_cursor = gdk_cursor_new_from_name (gdk_display_get_default (), names[edge]);
++
++      cursor = _gdk_quartz_cursor_get_ns_cursor (gdk_cursor);
++      g_clear_object (&gdk_cursor);
++    }
++
++  return cursor;
++}
++
++/* Shows the resize border around the window, or hides it */
++-(void)updateResizeBorder
++{
++  NSRect frame;
++
++  if (!resizeEdges || resizeBorderWidth <= 0 || ![self isVisible] ||
++      ([self styleMask] & (NSWindowStyleMaskTitled | NSWindowStyleMaskFullScreen)))
++    {
++      if (resizeBorder)
++        {
++          NSWindow *border = resizeBorder;
++
++          resizeBorder = nil;
++          [self removeChildWindow:border];
++          [border orderOut:nil];
++          [border close];
++        }
++      return;
++    }
++
++  frame = NSInsetRect ([self frame], -resizeBorderWidth, -resizeBorderWidth);
++  if (!resizeBorder)
++    {
++      resizeBorder = [[GdkQuartzResizeBorder alloc] initWithFrame:frame];
++      [self addChildWindow:resizeBorder ordered:NSWindowBelow];
++    }
++  else if (!NSEqualRects (frame, [resizeBorder frame]))
++    {
++      [resizeBorder setFrame:frame display:NO];
++    }
++  if ([resizeBorder level] != [self level])
++    [resizeBorder setLevel:[self level]];
++}
++
++-(void)close
++{
++  resizeEdges = 0;
++  [self updateResizeBorder];
++  [super close];
++}
++
++-(void)orderOut:(id)sender
++{
++  [super orderOut:sender];
++  [self updateResizeBorder];
+ }
+ 
+ 
+diff --git a/gdk/quartz/GdkQuartzNSWindow.h b/gdk/quartz/GdkQuartzNSWindow.h
+index 081d5d8..0d5d97b 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.h
++++ b/gdk/quartz/GdkQuartzNSWindow.h
+@@ -39,6 +39,12 @@
+   NSRect  lastMaximizedFrame;
+   NSRect  lastUnfullscreenFrame;
+   BOOL    inMaximizeTransition;
++
++  /* Resizing at the edges of windows without a system title bar */
++  NSWindow *resizeBorder;
++  gint    resizeBorderWidth;
++  gint    resizeCornerSize;
++  guint   resizeEdges;
+ }
+ 
+ -(BOOL)isInMove;
+@@ -47,6 +53,11 @@
+ -(BOOL)isInManualResizeOrMove;
+ -(void)beginManualResize:(GdkWindowEdge)edge;
+ -(BOOL)trackManualResize;
++-(void)endManualResize;
++-(void)setResizeBorder:(gint)border corner:(gint)corner edges:(guint)edges;
++-(void)updateResizeBorder;
++-(NSCursor *)resizeCursorInside:(double)inside;
++-(gint)resizeEdgeAtX:(double)x y:(double)y inside:(double)inside;
+ -(void)showAndMakeKey:(BOOL)makeKey;
+ -(void)hide;
+ 
+diff --git a/gdk/quartz/gdkdevice-core-quartz.c b/gdk/quartz/gdkdevice-core-quartz.c
+index 8f39978..93015c6 100644
+--- a/gdk/quartz/gdkdevice-core-quartz.c
++++ b/gdk/quartz/gdkdevice-core-quartz.c
+@@ -174,14 +174,10 @@ gdk_quartz_device_core_set_window_cursor (GdkDevice *device,
+                                           GdkWindow *window,
+                                           GdkCursor *cursor)
+ {
+-  NSCursor *nscursor;
+-
+   if (GDK_WINDOW_DESTROYED (window))
+     return;
+ 
+-  nscursor = _gdk_quartz_cursor_get_ns_cursor (cursor);
+-
+-  [nscursor set];
++  _gdk_quartz_window_set_ns_cursor (window, cursor);
+ }
+ 
+ static void
+diff --git a/gdk/quartz/gdkevents-quartz.c b/gdk/quartz/gdkevents-quartz.c
+index 3e9cb1c..53bc22e 100644
+--- a/gdk/quartz/gdkevents-quartz.c
++++ b/gdk/quartz/gdkevents-quartz.c
+@@ -1421,6 +1421,9 @@ _gdk_quartz_events_get_current_mouse_modifiers (void)
+   return get_mouse_button_modifiers_from_ns_buttons (buttons);
+ }
+ 
++/* A button press at an edge went to Quartz */
++static gboolean system_resize;
++
+ /* Detect window resizing */
+ 
+ static gboolean
+@@ -1480,17 +1483,26 @@ test_resize (NSEvent *event, GdkWindow *toplevel, gint x, gint y)
+       NSUInteger mask = [toplevel_impl->toplevel styleMask];
+       gint border = GDK_LION_RESIZE;
+ 
+-      if (!(mask & (NSWindowStyleMaskTitled | NSWindowStyleMaskFullScreen)))
++      if (!(mask & NSWindowStyleMaskTitled) || (mask & NSWindowStyleMaskFullScreen))
+         {
+-          /* No border, so the content extends to the edge: take less of it. The
+-           * part of the resize area that is outside of the window remains. */
+-          if (gdk_window_get_state (toplevel) & GDK_WINDOW_STATE_MAXIMIZED)
+-            border = 0;
+-          else
+-            border = 2;
++          /* Quartz only starts to resize these if it also gets the following
++           * events, which are ours. So we do it, here where the system shows
++           * its cursor, and outside of the window with the resize border. */
++          GdkQuartzNSWindow *nswindow = (GdkQuartzNSWindow *)toplevel_impl->toplevel;
++          gint edge;
++
++          if ([event type] != GDK_QUARTZ_LEFT_MOUSE_DOWN || (mask & NSWindowStyleMaskFullScreen) ||
++              _gdk_display_get_last_device_grab (_gdk_display,
++                                                 gdk_seat_get_pointer (gdk_display_get_default_seat (_gdk_display))))
++            return FALSE;
++
++          edge = [nswindow resizeEdgeAtX:x y:y inside:GDK_QUARTZ_INNER_RESIZE];
++          if (edge < 0)
++            return FALSE;
++
++          [nswindow beginManualResize:edge];
++          return TRUE;
+         }
+-      else if (mask & NSWindowStyleMaskFullScreen)
+-        border = 0;
+ 
+       if (x < border ||
+           x > toplevel->width - border ||
+@@ -1605,6 +1617,19 @@ gdk_event_translate (GdkEvent *event,
+   if ([(GdkQuartzNSWindow *)nswindow isInManualResizeOrMove])
+     return FALSE;
+ 
++  /* The same if Quartz got the button press. It resizes with the events that
++   * follow, and not in a loop of its own.
++   */
++  if (event_type == GDK_QUARTZ_LEFT_MOUSE_DOWN)
++    system_resize = FALSE;
++  if (system_resize && event_type == GDK_QUARTZ_LEFT_MOUSE_DRAGGED)
++    return FALSE;
++  if (system_resize && event_type == GDK_QUARTZ_LEFT_MOUSE_UP)
++    {
++      system_resize = FALSE;
++      return FALSE;
++    }
++
+   /* Find the right GDK window to send the event to, taking grabs and
+    * event masks into consideration.
+    */
+@@ -1614,7 +1639,42 @@ gdk_event_translate (GdkEvent *event,
+ 
+   /* Quartz handles resizing on its own, so we want to stay out of the way. */
+   if (test_resize (nsevent, window, x, y))
+-    return FALSE;
++    {
++      system_resize = event_type == GDK_QUARTZ_LEFT_MOUSE_DOWN;
++      return FALSE;
++    }
++
++  /* Windows only set their cursor when the pointer enters, but the edges are
++   * no windows of their own */
++  if (event_type == GDK_QUARTZ_MOUSE_MOVED && window->window_type == GDK_WINDOW_TOPLEVEL &&
++      !([[nsevent window] styleMask] & NSWindowStyleMaskTitled))
++    {
++      static gboolean was_at_edge;
++      const gint inner = GDK_QUARTZ_INNER_RESIZE + 1;
++      /* The system also has its cursors at edges that can't be resized */
++      gboolean at_edge = (x < inner || y < inner ||
++                          x >= window->width - inner || y >= window->height - inner);
++      NSCursor *cursor = [(GdkQuartzNSWindow *)GDK_WINDOW_IMPL_QUARTZ (window->impl)->toplevel
++                          resizeCursorInside:GDK_QUARTZ_INNER_RESIZE];
++
++      if (cursor)
++        {
++          [cursor set];
++        }
++      else if (at_edge || was_at_edge)
++        {
++          GdkPointerWindowInfo *info =
++            _gdk_display_get_pointer_info (_gdk_display,
++                                           gdk_seat_get_pointer (gdk_display_get_default_seat (_gdk_display)));
++          GdkWindow *w = info ? info->window_under_pointer : NULL;
++
++          while (w && !w->cursor && w->parent && w->parent->window_type != GDK_WINDOW_ROOT)
++            w = w->parent;
++          if (w)
++            _gdk_quartz_window_set_ns_cursor (w, w->cursor);
++        }
++      was_at_edge = at_edge;
++    }
+ 
+   /* Apply any window filters. */
+   if (GDK_IS_WINDOW (window))
+diff --git a/gdk/quartz/gdkinternal-quartz.h b/gdk/quartz/gdkinternal-quartz.h
+index ac85854..14babdf 100644
+--- a/gdk/quartz/gdkinternal-quartz.h
++++ b/gdk/quartz/gdkinternal-quartz.h
+@@ -69,6 +69,11 @@ void _gdk_quartz_event_loop_init            (void);
+ 
+ /* Cursor */
+ NSCursor   *_gdk_quartz_cursor_get_ns_cursor        (GdkCursor *cursor);
++void        _gdk_quartz_window_set_ns_cursor        (GdkWindow *window, GdkCursor *cursor);
++
++/* How far inside of a window without a system title bar it can be resized. The
++ * system has its cursors there. */
++#define GDK_QUARTZ_INNER_RESIZE 3
+ 
+ /* Events */
+ typedef enum {
+diff --git a/gdk/quartz/gdkquartz-cocoa-access.h b/gdk/quartz/gdkquartz-cocoa-access.h
+index e92481f..aeb72bf 100644
+--- a/gdk/quartz/gdkquartz-cocoa-access.h
++++ b/gdk/quartz/gdkquartz-cocoa-access.h
+@@ -33,4 +33,11 @@ NSWindow *gdk_quartz_window_get_nswindow            (GdkWindow *window);
+ GDK_AVAILABLE_IN_ALL
+ NSView   *gdk_quartz_window_get_nsview              (GdkWindow *window);
+ 
++/* The closest frame that the size limits and steps of the window allow. The
++ * edges opposite of @edge stay where they are. */
++GDK_AVAILABLE_IN_ALL
++NSRect    gdk_quartz_window_constrain_frame         (GdkWindow     *window,
++                                                     NSRect         frame,
++                                                     GdkWindowEdge  edge);
++
+ #endif
+diff --git a/gdk/quartz/gdkquartzwindow.h b/gdk/quartz/gdkquartzwindow.h
+index 1e4f6eb..1cfc728 100644
+--- a/gdk/quartz/gdkquartzwindow.h
++++ b/gdk/quartz/gdkquartzwindow.h
+@@ -51,6 +51,22 @@ typedef gboolean (*GdkQuartzWindowMenuFunc) (GdkWindow *window, GdkEvent *event)
+ GDK_AVAILABLE_IN_ALL
+ void      gdk_quartz_set_window_menu_func (GdkQuartzWindowMenuFunc func);
+ 
++/* Which edges of a window without a system title bar can be dragged, how far
++ * from the outside, and how large the corners are */
++typedef enum
++{
++  GDK_QUARTZ_EDGE_NORTH = 1 << 0,
++  GDK_QUARTZ_EDGE_SOUTH = 1 << 1,
++  GDK_QUARTZ_EDGE_WEST  = 1 << 2,
++  GDK_QUARTZ_EDGE_EAST  = 1 << 3
++} GdkQuartzEdges;
++
++GDK_AVAILABLE_IN_ALL
++void      gdk_quartz_window_set_resize_border (GdkWindow      *window,
++                                               gint            border,
++                                               gint            corner,
++                                               GdkQuartzEdges  edges);
++
+ G_END_DECLS
+ 
+ #endif /* __GDK_QUARTZ_WINDOW_H__ */
+diff --git a/gdk/quartz/gdkwindow-quartz.c b/gdk/quartz/gdkwindow-quartz.c
+index f01609b..7e7fcf8 100644
+--- a/gdk/quartz/gdkwindow-quartz.c
++++ b/gdk/quartz/gdkwindow-quartz.c
+@@ -1746,19 +1746,37 @@ gdk_window_quartz_set_background (GdkWindow       *window,
+    */
+ }
+ 
++/* The cursor of a window, but not at the edges where the toplevel is resized */
++void
++_gdk_quartz_window_set_ns_cursor (GdkWindow *window,
++                                  GdkCursor *cursor)
++{
++  GdkWindow *toplevel = gdk_window_get_effective_toplevel (window);
++  NSCursor *nscursor = nil;
++
++  if (toplevel && GDK_IS_WINDOW_IMPL_QUARTZ (toplevel->impl))
++    {
++      NSWindow *nswindow = GDK_WINDOW_IMPL_QUARTZ (toplevel->impl)->toplevel;
++
++      if (nswindow && !([nswindow styleMask] & NSWindowStyleMaskTitled))
++        nscursor = [(GdkQuartzNSWindow *)nswindow resizeCursorInside:GDK_QUARTZ_INNER_RESIZE];
++    }
++
++  if (!nscursor)
++    nscursor = _gdk_quartz_cursor_get_ns_cursor (cursor);
++
++  [nscursor set];
++}
++
+ static void
+ gdk_window_quartz_set_device_cursor (GdkWindow *window,
+                                      GdkDevice *device,
+                                      GdkCursor *cursor)
+ {
+-  NSCursor *nscursor;
+-
+   if (GDK_WINDOW_DESTROYED (window))
+     return;
+ 
+-  nscursor = _gdk_quartz_cursor_get_ns_cursor (cursor);
+-
+-  [nscursor set];
++  _gdk_quartz_window_set_ns_cursor (window, cursor);
+ }
+ 
+ static void
+@@ -2018,6 +2036,9 @@ gdk_quartz_window_set_geometry_hints (GdkWindow         *window,
+   if (!(impl && impl->toplevel))
+     return;
+ 
++  impl->geometry_hints = *geometry;
++  impl->geometry_mask = geom_mask;
++
+   if (geom_mask & GDK_HINT_POS)
+     {
+       /* FIXME: Implement */
+@@ -2058,7 +2079,9 @@ gdk_quartz_window_set_geometry_hints (GdkWindow         *window,
+       /* FIXME: Implement */
+     }
+   
+-  if (geom_mask & GDK_HINT_RESIZE_INC)
++  /* Quartz also applies this to what window managers do, like filling half of
++   * the screen. If GDK resizes the window, it can leave that alone. */
++  if ((geom_mask & GDK_HINT_RESIZE_INC) && ([impl->toplevel styleMask] & NSWindowStyleMaskTitled))
+     {
+       NSSize size;
+ 
+@@ -2067,6 +2090,10 @@ gdk_quartz_window_set_geometry_hints (GdkWindow         *window,
+ 
+       [impl->toplevel setContentResizeIncrements:size];
+     }
++  else
++    {
++      [impl->toplevel setContentResizeIncrements:NSMakeSize (1, 1)];
++    }
+   
+   if (geom_mask & GDK_HINT_ASPECT)
+     {
+@@ -2510,6 +2537,58 @@ gdk_quartz_window_begin_resize_drag (GdkWindow     *window,
+   [(GdkQuartzNSWindow *)impl->toplevel beginManualResize:edge];
+ }
+ 
++void
++gdk_quartz_window_set_resize_border (GdkWindow      *window,
++                                     gint            border,
++                                     gint            corner,
++                                     GdkQuartzEdges  edges)
++{
++  GdkWindowImplQuartz *impl;
++
++  g_return_if_fail (GDK_IS_WINDOW (window));
++
++  if (GDK_WINDOW_DESTROYED (window) || !WINDOW_IS_TOPLEVEL (window))
++    return;
++
++  impl = gdk_window_get_quartz_impl (window);
++  if (impl && impl->toplevel)
++    [(GdkQuartzNSWindow *)impl->toplevel setResizeBorder:border corner:corner edges:edges];
++}
++
++NSRect
++gdk_quartz_window_constrain_frame (GdkWindow     *window,
++                                   NSRect         frame,
++                                   GdkWindowEdge  edge)
++{
++  GdkWindowImplQuartz *impl = gdk_window_get_quartz_impl (window);
++  NSRect content = [impl->toplevel contentRectForFrameRect:frame];
++  NSSize min_size = [impl->toplevel contentMinSize];
++  gboolean west = (edge == GDK_WINDOW_EDGE_WEST ||
++                   edge == GDK_WINDOW_EDGE_NORTH_WEST ||
++                   edge == GDK_WINDOW_EDGE_SOUTH_WEST);
++  gboolean south = (edge == GDK_WINDOW_EDGE_SOUTH ||
++                    edge == GDK_WINDOW_EDGE_SOUTH_WEST ||
++                    edge == GDK_WINDOW_EDGE_SOUTH_EAST);
++  gint width = MAX (round (NSWidth (content)), min_size.width);
++  gint height = MAX (round (NSHeight (content)), min_size.height);
++  NSRect new_frame;
++
++  gdk_window_constrain_size (&impl->geometry_hints, impl->geometry_mask,
++                             width, height, &width, &height);
++
++  /* An edge that isn't dragged keeps its size, also if it isn't in steps */
++  if (edge == GDK_WINDOW_EDGE_NORTH || edge == GDK_WINDOW_EDGE_SOUTH)
++    width = NSWidth (content);
++  if (edge == GDK_WINDOW_EDGE_WEST || edge == GDK_WINDOW_EDGE_EAST)
++    height = NSHeight (content);
++
++  new_frame = [impl->toplevel frameRectForContentRect:NSMakeRect (0, 0, width, height)];
++  new_frame.origin.x = west ? NSMaxX (frame) - NSWidth (new_frame) : NSMinX (frame);
++  new_frame.origin.y = south ? NSMaxY (frame) - NSHeight (new_frame) : NSMinY (frame);
++
++  return new_frame;
++}
++
+ static void
+ gdk_quartz_window_begin_move_drag (GdkWindow *window,
+                                    GdkDevice *device,
+diff --git a/gdk/quartz/gdkwindow-quartz.h b/gdk/quartz/gdkwindow-quartz.h
+index 7551e9b..f8ba6d6 100644
+--- a/gdk/quartz/gdkwindow-quartz.h
++++ b/gdk/quartz/gdkwindow-quartz.h
+@@ -50,6 +50,9 @@ struct _GdkWindowImplQuartz
+ 
+   GdkWindowTypeHint type_hint;
+ 
++  GdkGeometry geometry_hints;
++  GdkWindowHints geometry_mask;
++
+   gint in_paint_rect_count;
+ 
+   GdkWindow *transient_for;
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index d5d7fe0..f8ce645 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -7100,8 +7100,10 @@ update_border_windows (GtkWindow *window)
+   gtk_style_context_restore (context);
+   get_shadow_width (window, &window_border);
+ 
++#ifndef GDK_WINDOWING_QUARTZ
+   if (priv->border_window[0] == NULL)
+     goto shape;
++#endif
+ 
+   if (!priv->resizable ||
+       priv->fullscreen ||
+@@ -7142,6 +7144,36 @@ update_border_windows (GtkWindow *window)
+         }
+     }
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++  /* There is no space for this in the window, see get_shadow_width() */
++  if (GDK_IS_QUARTZ_DISPLAY (gtk_widget_get_display (widget)) &&
++      priv->type != GTK_WINDOW_POPUP && _gtk_widget_get_window (widget))
++    {
++      GdkQuartzEdges edges = 0;
++
++      /* Any edge of a window at the side of the screen, there is no other
++       * window that would be resized with it */
++      if (priv->tiled && priv->resizable && !priv->maximized && !priv->fullscreen)
++        resize_n = resize_s = resize_e = resize_w = TRUE;
++
++      if (resize_n)
++        edges |= GDK_QUARTZ_EDGE_NORTH;
++      if (resize_s)
++        edges |= GDK_QUARTZ_EDGE_SOUTH;
++      if (resize_w)
++        edges |= GDK_QUARTZ_EDGE_WEST;
++      if (resize_e)
++        edges |= GDK_QUARTZ_EDGE_EAST;
++
++      gdk_quartz_window_set_resize_border (_gtk_widget_get_window (widget),
++                                           MAX (MAX (border.left, border.right), MAX (border.top, border.bottom)),
++                                           handle, edges);
++    }
++
++  if (priv->border_window[0] == NULL)
++    goto shape;
++#endif
++
+   width = gtk_widget_get_allocated_width (widget) - (window_border.left + window_border.right);
+   height = gtk_widget_get_allocated_height (widget) - (window_border.top + window_border.bottom);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

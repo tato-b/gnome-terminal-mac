@@ -183,7 +183,8 @@ def film(name, ms, action):
             frames = res.setdefault(int(n), [])
             if not frames or frames[-1][1:] != rest:
                 frames.append((float(t), *rest))
-    return res
+    # Without the invisible borders for resizing
+    return {n: frames for n, frames in res.items() if not all(0 < f[5] < 0.01 for f in frames)}
 
 
 def key(spec, n=None, p=ctl):
@@ -340,6 +341,25 @@ def stop():
         except OSError:
             pass
     wait(lambda: not running(), 'server exit', 15)
+
+
+def pointer(n, *commands):
+    """Uses the real pointer or accessibility, see pointer.m. Only if the user doesn't."""
+    if os.environ.get('GT_TEST_POINTER') == '0':
+        raise Skipped('without the pointer')
+    r = subprocess.run([f'{T}/pointer', str(n), *commands], capture_output=True, text=True)
+    if r.returncode in (2, 3):
+        raise Skipped('no permission to move the pointer' if r.returncode == 2 else 'the mouse is in use')
+    check(r.returncode == 0, f'pointer {commands}: {r.stdout}')
+    res = []
+    for line in r.stdout.splitlines():
+        v = line.split()
+        if len(v) == 6:
+            res.append(dict(command=v[0], under=v[1], cursor=v[2], live=int(v[5]),
+                            old=tuple(float(x) for x in v[3].split(',')), new=tuple(float(x) for x in v[4].split(','))))
+        else:
+            res.append((v[0], tuple(float(x) for x in v[1].split(','))))
+    return res
 
 
 def reset(**kw):

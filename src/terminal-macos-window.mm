@@ -1091,6 +1091,7 @@ close_cb(GtkMenuItem* item,
 static struct {
   NSWindow* window;
   NSRect frame;
+  NSRect target; // before it is changed to fit to the character cells
   bool resize;
   int edge_x, edge_y; // -1 left or bottom, 1 right or top
 } drag;
@@ -1129,14 +1130,24 @@ drag_by(double x,
     drag.edge_y = y < 0 ? -1 : 1;
 
   auto const min = drag.window.minSize;
-  auto const width = std::max(frame.size.width + x * drag.edge_x, min.width);
-  auto const height = std::max(frame.size.height + y * drag.edge_y, min.height);
+  auto& target = drag.target;
+  auto const width = std::max(target.size.width + x * drag.edge_x, min.width);
+  auto const height = std::max(target.size.height + y * drag.edge_y, min.height);
   if (drag.edge_x < 0)
-    frame.origin.x += frame.size.width - width;
+    target.origin.x += target.size.width - width;
   if (drag.edge_y < 0)
-    frame.origin.y += frame.size.height - height;
-  frame.size = NSMakeSize(width, height);
-  [drag.window setFrame:frame display:YES];
+    target.origin.y += target.size.height - height;
+  target.size = NSMakeSize(width, height);
+
+  // From left to right, and with the top (1), nothing (0), or the bottom (-1)
+  static constexpr GdkWindowEdge edges[3][3] = {
+    {GDK_WINDOW_EDGE_SOUTH_WEST, GDK_WINDOW_EDGE_SOUTH, GDK_WINDOW_EDGE_SOUTH_EAST},
+    {GDK_WINDOW_EDGE_WEST, GDK_WINDOW_EDGE_EAST, GDK_WINDOW_EDGE_EAST},
+    {GDK_WINDOW_EDGE_NORTH_WEST, GDK_WINDOW_EDGE_NORTH, GDK_WINDOW_EDGE_NORTH_EAST},
+  };
+  auto const window = [(id)drag.window.contentView gdkWindow];
+  [drag.window setFrame:gdk_quartz_window_constrain_frame(window, target, edges[drag.edge_y + 1][drag.edge_x + 1])
+                display:YES];
 }
 
 static GdkFilterReturn
@@ -1180,7 +1191,7 @@ drag_begin_cb(void* user_data)
       return G_SOURCE_REMOVE;
     drag_end(false);
     drag.window = [window retain];
-    drag.frame = window.frame;
+    drag.frame = drag.target = window.frame;
     drag.edge_x = drag.edge_y = 0;
 
     // The pointer goes to the title bar, or to the center for resizing

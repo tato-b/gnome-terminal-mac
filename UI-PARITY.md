@@ -65,6 +65,8 @@ Sizes are in logical pixels.
 | Tiled | as in source | Square, only the outline. Windows that fill a half or a quarter of the screen count as tiled, whatever moved them there |
 | Maximized | as in source | Square, no shadow |
 | Native frame instead of a header bar | same code | With `headerbar` turned off GTK draws the title bar, as on Wayland |
+| Area for resizing | as in source | 10 pixels outside of the window, and 20 along the edges for the corners. macOS adds 3 pixels inside, where it shows its resize pointers in any case |
+| Resizing | as in source | Live, in steps of character cells, and from any size if the window fills a part of the screen. Ubuntu 24.04 doesn't show the size meanwhile, so this doesn't either |
 | Pointer shapes at the edges | differs | Those of macOS. The pointer theme belongs to the desktop, not to the app |
 
 ## Content

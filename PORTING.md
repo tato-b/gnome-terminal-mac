@@ -91,6 +91,7 @@ Tested:
 | Right-to-left text, Arabic shaping | works | no | VTE is built with FriBidi |
 | Scrollback, with keys and the mouse wheel | works | auto | Smooth scrolling with a trackpad was not tried |
 | Rewrap on resize | works | auto | |
+| Resizing at the edges and corners | works | auto | With the real pointer, see `resize_edges`. macOS only does it from the inside of windows like these, and its way needs events that GTK handles itself, so GTK does the resizing |
 | Copy, Copy as HTML, Paste, Paste as Filenames | works | auto | HTML needed a VTE patch. Paste as Filenames was not tried |
 | Bracketed paste | works | auto | |
 | Selection with double and triple click | works | auto | |
@@ -207,11 +208,12 @@ whose checksums are in `macos/deps.sh`.
 | --- | --- |
 | gtk 0001, 0002 | Backports from GTK's own repository: focus of dialogs, and of the main window after them |
 | gtk 0003 | Option as Alt for each side; Ctrl and Alt shortcuts with non-Latin layouts |
-| gtk 0004 | Windows with client side decorations: native shadow, frame without invisible margins, resizing at the edges, seen as normal windows by window managers |
+| gtk 0004 | Windows with client side decorations: native shadow, frame without invisible margins, seen as normal windows by window managers |
 | gtk 0005 | Maximize, full screen and minimize requested before a window is shown; restoring minimized windows |
 | gtk 0006 | Theme, icons and font from the GNOME settings, animations from "Reduce motion" |
 | gtk 0007 | Hooks for the window menu and the bell; tiled windows; states of windows that stay above or below; menus with the shadow of the theme |
 | gtk 0008 | Names of keys as text |
+| gtk 0009 | Resizing at the edges, from an invisible border around the window that is as wide as on Ubuntu, in steps of character cells |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
 
@@ -250,6 +252,13 @@ module is loaded into a separate instance of the app, with its own settings,
 clipboard and bus. It posts key and mouse events, and reads widgets, text and
 pixels. Its windows stay behind all others, so that one can go on working, and
 links are recorded instead of opened.
+
+`resize_edges` is different. Events that are sent to the app skip how the system
+finds the window under the pointer and what it does at the edges, so this test moves
+the real pointer, with `macos/tests/pointer.m`. That takes a minute, with the window in
+front, and then the pointer and the focus go back. It is skipped if somebody uses the
+mouse, if the terminal that runs it may not control the computer (System Settings >
+Privacy & Security > Accessibility), or with `GT_TEST_POINTER=0`.
 
 `fullscreen` only runs when asked for, because the screen switches to another space.
 

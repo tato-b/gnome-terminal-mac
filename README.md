@@ -110,7 +110,8 @@ Test
 ----
 
 `macos/tests/run.sh` tests the app in `build/macos` in a separate instance, without
-touching your settings, clipboard or open terminals.
+touching your settings, clipboard or open terminals. One of the tests moves the
+pointer for a minute, `GT_TEST_POINTER=0` leaves it out.
 
 License
 -------

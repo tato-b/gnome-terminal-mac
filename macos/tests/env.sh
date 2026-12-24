@@ -23,6 +23,11 @@ if [ ! -f "$module" ] || [ "$here/tests/gt-test-module.m" -nt "$module" ]; then
   codesign -f -s - "$module" 2>/dev/null
 fi
 
+pointer=$T/pointer
+if [ ! -f "$pointer" ] || [ "$here/tests/pointer.m" -nt "$pointer" ]; then
+  cc -o "$pointer" "$here/tests/pointer.m" -fobjc-arc -Wall -framework Cocoa || return 1
+fi
+
 # The socket path must be short
 export GNOME_TERMINAL_MACOS_RUNTIME_DIR=${GT_TEST_RUN:-$T/run}
 export GT_TEST_SOCKET_DIR=$GNOME_TERMINAL_MACOS_RUNTIME_DIR

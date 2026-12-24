@@ -770,6 +770,11 @@ run_command (const char *line)
     if (height <= 1) height *= area.size.height;
     [w setFrame:NSMakeRect (NSMinX (area) + atof (argv[2]), NSMaxY (area) - atof (argv[3]) - height, width, height) display:YES];
     g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "area")) {
+    NSScreen *screen = NSScreen.screens[0];
+    NSRect area = screen.visibleFrame;
+    g_string_append_printf (out, "%g %g %g %g %g\n", screen.frame.size.height, area.origin.x, area.origin.y,
+                            area.size.width, area.size.height);
   } else if (!strcmp (c, "shadow") && argc == 2) {
     NEED_TOP;
     NSDictionary *params = [native_window (top) valueForKey:@"shadowParameters"];

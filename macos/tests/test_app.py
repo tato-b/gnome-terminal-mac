@@ -45,6 +45,98 @@ def resize():
     menu('Terminal', '1. 80×24')
 
 
+def drag_edges(n, frame, step, inner=(0, -1), outer=(1, 5, 10)):
+    """Drags each edge and corner with the real pointer, from both sides of it"""
+    x, y, w, h = frame
+    cursors = dict(l='ew', r='ew', t='ns', b='ns', lt='nwse', rb='nwse', rt='nesw', lb='nesw')
+    dx, dy = 40 // step[0] * step[0], 44 // step[1] * step[1]
+    for edge, cursor in cursors.items():
+        for out in (outer[1],) if len(edge) == 2 else inner + outer:
+            mx = -dx if 'l' in edge else dx if 'r' in edge else 0
+            my = -dy if 't' in edge else dy if 'b' in edge else 0
+            along = 0 if len(edge) == 2 else 200
+            r = pointer(n, f'ax,{x},{y},{w},{h}', f'{edge},{out},{along},{mx},{my}')[1]
+            old = r['old']
+            new = (old[0] + min(mx, 0), old[1] + min(my, 0), old[2] + abs(mx), old[3] + abs(my))
+            check(r['new'] == new, f'{edge} {out}: {r}, not {new}')
+            check(r['live'] > 1, f'{edge} {out}: not while dragging, {r}')
+            check(r['under'] == ('border' if out > 0 else 'window') and r['cursor'] == cursor, f'{edge} {out}: {r}')
+
+
+@test
+def resize_edges():
+    """The window can be resized at its edges and corners, with the real pointer"""
+    # In the foreground, the background mode replaces the position of the pointer
+    os.environ['GT_TEST_FOREGROUND'] = '1'
+    try:
+        reset()
+        resize_edges_real()
+    finally:
+        del os.environ['GT_TEST_FOREGROUND']
+        stop()
+
+
+def resize_edges_real():
+    n = active()
+    # Right after the start
+    r = pointer(n, 'r,2,200,30,0', 'axlist')
+    check(r[0]['new'][2] == r[0]['old'][2] + 30, f'after the start: {r}')
+    check([w[0] for w in r[1:]] == ['AXStandardWindow'], f'other apps see something else: {r}')
+
+    # Columns and rows of the default font
+    drag_edges(n, (300, 132, 814, 577), (10, 22))
+    r = pointer(n, 'ax,300,132,814,577', 'l,11,200,-40,0', 'r,11,200', 'r,-5,200', 'r,2,200,27,0', 'b,2,200,0,25',
+                'rb,2,0,-900,-900', 'ax,300,132,814,577', 't,2,200,0,-300')
+    check(r[1]['under'] == r[2]['under'] == 'other', f'too wide: {r}')
+    check(r[3]['under'] == 'window' and r[3]['cursor'] == 'arrow', f'scrollbar: {r[3]}')
+    check(r[4]['new'][2] == r[4]['old'][2] + 20 and r[5]['new'][3] == r[5]['old'][3] + 22, f'character cells: {r}')
+    check(r[6]['new'][2] < 400 and 50 < r[6]['new'][3] < 200, f'minimum size: {r[6]}')
+    check(r[8]['new'][1] >= screens_top() and r[8]['new'][3] > r[8]['old'][3], f'below the menu bar: {r[8]}')
+
+    # Not while maximized, but afterwards
+    menu('Window', 'Maximize')
+    wait(lambda: terms()[0]['zoomed'], 'maximize')
+    time.sleep(1)
+    r = pointer(n, 'l,-1,200,40,0')
+    check(r[0]['new'] == r[0]['old'], f'maximized: {r}')
+    menu('Window', 'Maximize')
+    wait(lambda: not terms()[0]['zoomed'], 'restore')
+    time.sleep(1)
+    r = pointer(n, 'l,2,200,-20,0')
+    check(r[0]['new'][2] == r[0]['old'][2] + 20, f'restored: {r}')
+
+    # Like the halves and quarters of a window manager, which leave no gaps
+    x, y, w, h = server_area()
+    for part in ((x, y, w // 2, h), (x + w // 2, y, w // 2, h), (x, y, w // 2, h // 2)):
+        r = pointer(n, 'ax,%d,%d,%d,%d' % part, 'r,2,200,-40,0' if part[0] == x else 'l,2,200,40,0')
+        check(r[0][1] == part, f'arranged: {r}')
+        check(20 <= part[2] - r[1]['new'][2] <= 60, f'part of the screen: {r}')
+
+    # With tabs
+    key('ctrl+shift+t')
+    key('ctrl+shift+t')
+    time.sleep(0.8)
+    r = pointer(n, 'ax,300,132,814,577', 'r,3,300,-40,0', 't,3,300,0,44', 'l,0,300,-30,0')
+    check([a['new'] != a['old'] for a in r[1:]] == [True] * 3, f'with tabs: {r}')
+
+    # The preferences have a fixed size, and don't look like they could be resized
+    gt('--preferences')
+    w = wait(lambda: windows('gnome-terminal-preferences'), 'preferences', 15)[0]
+    time.sleep(1)
+    for r in pointer(w['n'], 'l,0,200,-40,0', 'b,2,200,0,40'):
+        check(r['new'] == r['old'] and r['cursor'] == 'arrow', f'preferences: {r}')
+
+
+def server_area():
+    """What macOS leaves for windows on the main display, from its top left corner"""
+    top, x, y, w, h = [float(v) for v in ctl('area').split()]
+    return x, top - y - h, w, h
+
+
+def screens_top():
+    return server_area()[1]
+
+
 @test
 def scrollback():
     """Scrollback, with the keyboard and the mouse wheel position kept"""
@@ -674,8 +766,10 @@ def command_line():
     check('GNOME Terminal 3.60.0' in r.stdout, r.stdout)
     check('--wait' in gt('--help-all').stdout or '--wait' in gt('--help-terminal-options').stdout, 'help')
     # The variable is not passed to the shell, like all GNOME_TERMINAL_ ones
-    run(f'GNOME_TERMINAL_MACOS_RUNTIME_DIR="{RUN}" "{CLIENT}" --tab --title=Named --working-directory=/usr/share')
-    wait(lambda: ntabs() == 2 and find(type='GtkLabel', text='Named') and 'share$' in text(), 'tab')
+    run(f'GNOME_TERMINAL_MACOS_RUNTIME_DIR="{RUN}" "{CLIENT}" --tab --title=Named --working-directory=/usr/share -- '
+        # Not a shell, which may set its own title
+        "sh -c 'pwd; sleep 5'")
+    wait(lambda: ntabs() == 2 and find(type='GtkLabel', text='Named') and '/usr/share\n' in text(), 'tab')
     gt('--window', '--geometry=100x30', '--', 'sh', '-c', 'tput cols; tput lines; echo "[$0]" ; sleep 5', 'a b')
     wait(lambda: len(terms()) == 2 and re.search(r'^100\n30\n\[a b\]$', text(), re.M), 'geometry and command')
     start = time.time()
