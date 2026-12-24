@@ -11,6 +11,7 @@ import os
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -283,17 +284,42 @@ def add_shell_integration():
 
 def make_terminal_icon(dest):
     """The one of the Yaru theme, which has its own drawing for each size"""
+    yaru = ubuntu / 'icons/Yaru'
     iconset = dest.with_suffix('.iconset')
     iconset.mkdir(parents=True)
     for name, source in {'16x16': '16x16', '16x16@2x': '16x16@2x', '32x32': '32x32', '32x32@2x': '32x32@2x',
                          '128x128': '256x256', '128x128@2x': '256x256', '256x256': '256x256',
                          '256x256@2x': '256x256@2x', '512x512': '256x256@2x'}.items():
         png = iconset / f'icon_{name}.png'
-        copy(ubuntu / f'icons/Yaru/{source}/apps/org.gnome.Terminal.png', png)
+        copy(yaru / source / 'apps/org.gnome.Terminal.png', png)
         if name == '128x128':
             run('sips', '-z', '128', '128', png)
+
+    # Yaru exports the area at 24,28 with 256x256 of this file, where the
+    # terminal is 224 wide. Here it's as wide as other icons on macOS, 824 of
+    # 1024, since AltTab takes this size and cuts off the margin those have.
+    source = args.prefix.parent / 'downloads/terminal-app.svg'  # see deps.sh
+    area = 224 / (824 / 1024)
+    margin = (area - 256) / 2
+    box = f'{24 - margin:.3f} {28 - margin:.3f} {area:.3f} {area:.3f}'
+    svg, n = re.subn(r'width="400"\s+height="300"', f'viewBox="{box}"', source.read_text(), count=1)
+    if not n:
+        sys.exit(f'error: unexpected size of {source}')
+    cropped = dest.with_suffix('.svg')
+    cropped.write_text(svg)
+    run(args.brew / 'bin/rsvg-convert', '-w', 1024, '-h', 1024, '-o', iconset / 'icon_512x512@2x.png', cropped)
+    cropped.unlink()
+
     run('iconutil', '-c', 'icns', '-o', dest, iconset)
     shutil.rmtree(iconset)
+
+    # iconutil leaves out 24 points, which taskbars use; without them, macOS
+    # scales another size, and that looks bad
+    data = dest.read_bytes()[8:]
+    for kind, size in ((b'sb24', '24x24'), (b'SB24', '24x24@2x')):
+        png = (yaru / size / 'apps/org.gnome.Terminal.png').read_bytes()
+        data += struct.pack('>4sI', kind, len(png) + 8) + png
+    dest.write_bytes(struct.pack('>4sI', b'icns', len(data) + 8) + data)
 
 
 def make_icon(svg, dest):
@@ -308,6 +334,22 @@ def make_icon(svg, dest):
                 '-o', iconset / f'icon_{size}x{size}{suffix}.png', svg)
     run('iconutil', '-c', 'icns', '-o', dest, iconset)
     shutil.rmtree(iconset)
+
+
+def icon_keys(name):
+    """Makes macOS show an icon as it is.
+
+    Since macOS 26, IconServices puts app icons that aren't rounded squares on
+    a gray plate. It does that in the recipe for app icons, and no documented
+    key turns it off. But an app can name another recipe, and ISGenericRecipe
+    only draws the picture. This is private to macOS: a version that doesn't
+    know it uses CFBundleIconFile, with the plate.
+    """
+    return {'CFBundleIcons': {'CFBundlePrimaryIcon': {
+        'CFBundleIconFiles': [name],
+        '_ISIconRecipe': {'class-name': 'ISGenericRecipe',
+                          'bitmap-resources': {'kISPrimaryResourceKey': name}},
+    }}}
 
 
 def add_app_files():
@@ -325,7 +367,7 @@ def add_app_files():
             ('Info.plist', contents, args.bundle_id),
             ('Preferences-Info.plist', prefs, args.bundle_id + '.Preferences')):
         info = plistlib.loads((args.source / 'macos/resources' / template).read_bytes())
-        info |= common | {'CFBundleIdentifier': identifier}
+        info |= common | {'CFBundleIdentifier': identifier} | icon_keys(info['CFBundleIconFile'])
         (dest / 'Info.plist').write_bytes(plistlib.dumps(info))
         (dest / 'PkgInfo').write_text('APPL????')
 

@@ -126,6 +126,10 @@ LGPL and CC BY-SA) and the Ubuntu fonts (Ubuntu Font Licence) come from the pack
 of Ubuntu 24.04. They are only in the app, not in this repository. The bell and the
 app icon are converted to the formats of macOS, the other files are unchanged.
 
+The app icon is "terminal-app" by the [Yaru](https://github.com/ubuntu/yaru)
+contributors, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Its largest size is rendered from their SVG file, with a wider margin.
+
 The rounded tabs (`src/terminal-tab-bar.cc`) are based on libadwaita and libhandy,
 © Purism SPC, under the LGPL 2.1 or later.
 

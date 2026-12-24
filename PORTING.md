@@ -243,6 +243,11 @@ whose checksums are in `macos/deps.sh`.
 - **Private functions.** Scaling windows for the animations, and the parameters
   of the shadow, use functions of macOS that are not documented. If they go away,
   windows have the normal shadow and appear without animations.
+- **The app icon** has its own shape because of a key in `Info.plist` that is not
+  documented either (`_ISIconRecipe`, see `macos/bundle.py`). A macOS that doesn't
+  have that recipe anymore puts the icon on a gray plate again. If it only names
+  things inside the recipe differently, the icon could be empty; the test `app_icon`
+  finds both.
 - **Two copies of the app** with the same ID, like an installed one and the one in
   the build directory: Spotlight then accepts terminals from neither. The build
   and the tests unregister theirs. If you start it by hand, `macos/build.sh --install`

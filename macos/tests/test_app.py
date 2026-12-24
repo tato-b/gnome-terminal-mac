@@ -1569,6 +1569,29 @@ def registered_apps():
 
 
 @test
+def app_icon():
+    """macOS shows Ubuntu's icon as it is, without a plate behind it"""
+    reset()
+    theme = f'{APP}/Contents/Resources/share/icons/Yaru'
+
+    def picture(source, size, name):
+        path = f'{T}/shots/icon-{size}-{name}.png'
+        check(ctl('icon', source, size, path) == 'OK\n', 'icon')
+        return Picture(path)
+
+    for size, folder in ((16, '16x16'), (32, '32x32'), (48, '24x24@2x'), (64, '32x32@2x'), (256, '256x256'), (512, '256x256@2x')):
+        yaru = picture(f'{theme}/{folder}/apps/org.gnome.Terminal.png', size, 'ubuntu')
+        for name, source in (('running', 'running'), ('file', APP)):
+            icon = picture(source, size, name)
+            # On black and on white
+            worst = max(abs(a[3] * a[c] - b[3] * b[c] + 255 * back * (b[3] - a[3])) / 255
+                        for y in range(0, size, max(1, size // 64)) for x in range(0, size, max(1, size // 64))
+                        for a, b in ((icon[x, y], yaru[x, y]),) for c in range(3) for back in (0, 1))
+            # iconutil changes 16 and 32 a little
+            check(worst <= (1 if size > 32 else 16), f'{name} at {size}: differs by {worst:.0f} from Ubuntu')
+
+
+@test
 def spotlight():
     """Spotlight knows the open terminals, and can bring them up"""
     reset()

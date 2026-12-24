@@ -13,7 +13,7 @@ header bar, tab, menu and dialog files are the same as in 3.52.0, except where n
 | Settings | `10_ubuntu-settings.gschema.override` in `ubuntu-settings` 24.04.3 |
 | Window manager | Sources of `gnome-shell` 46.0-0ubuntu5 (`js/ui/windowManager.js`, `windowMenu.js`) and `mutter` 46.0-1ubuntu9 (`src/core/place.c`, `constraints.c`) |
 | Terminal | Sources of `gnome-terminal` 3.52.0-1ubuntu2 with Ubuntu's patches |
-| Screenshots | [A] <https://askubuntu.com/q/1520952> (terminal), [B] <https://askubuntu.com/q/1511736> (Preferences, light), [C] <https://bugs.launchpad.net/bugs/2064695> (24.04 with the Cinnamon desktop), [D] <https://askubuntu.com/q/1531120> (another GTK 3 app) |
+| Screenshots | [A] <https://askubuntu.com/q/1520952> (terminal), [B] <https://askubuntu.com/q/1511736> (Preferences, light), [C] <https://bugs.launchpad.net/bugs/2064695> (24.04 with the Cinnamon desktop), [D] <https://askubuntu.com/q/1531120> (another GTK 3 app), [E] <https://itsfoss.com/ubuntu-app-icon-missing/> (the dock with a running terminal) |
 
 There was no screenshot of a 24.04 terminal with several tabs. The values for tabs
 are from the theme. B shows the tabs of Preferences, which have the same style;
@@ -140,7 +140,8 @@ only what it changes in GTK.
 | Preferences: Option key as Alt, more color schemes | differs | Has no counterpart on Linux, or is from 3.60 |
 | Names of keys | same code | `Shift+Ctrl+T`. The command key is `⌘` |
 | Switches, tooltips, focus rings, accent color | same code | A tooltip could not be captured, as they are hidden while another app is active |
-| Icon | differs | Yaru's. macOS puts icons of other shapes on a gray plate and offers no way around that, except changing it whenever the app starts |
+| App icon | same | Yaru's `org.gnome.Terminal`, the `Icon=` of Ubuntu's desktop file, without the gray plate that macOS puts behind icons of other shapes. Compared with E, and by a test: what macOS returns for the app, running or not, is the same as Yaru's file at 48, 64, 256 and 512 pixels, and almost at 16 and 32. At 96 pixels, macOS takes the drawing for larger sizes instead of the one for 48 points. At 1024 pixels it has a wider margin, since AltTab cuts off the one that icons usually have. See [limitations](PORTING.md#known-limitations) |
+| Icon of the Preferences process | same | GNOME's, since Yaru has none |
 | Save and print | differs | Saving uses GTK's dialog. Printing uses the dialog of macOS, since that has the printers |
 | Menu bar at the top of the screen | differs | macOS always has one |
 

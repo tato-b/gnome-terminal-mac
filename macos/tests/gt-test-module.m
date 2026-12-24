@@ -850,6 +850,23 @@ run_command (const char *line)
   } else if (!strcmp (c, "shot") && argc == 3) {
     NEED_TOP;
     g_string_append (out, shot_cairo (top, argv[2]) ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "icon") && argc == 4) {
+    /* The icon that macOS gives other apps: of this process, or of an app's path.
+     * Or the picture in a PNG, to compare with */
+    int size = atoi (argv[2]);
+    NSImage *image = !strcmp (argv[1], "running")
+      ? [[NSRunningApplication runningApplicationWithProcessIdentifier:getpid ()] icon]
+      : g_str_has_suffix (argv[1], ".png") ? [[[NSImage alloc] initWithContentsOfFile:@(argv[1])] autorelease]
+      : [[NSWorkspace sharedWorkspace] iconForFile:@(argv[1])];
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc]
+      initWithBitmapDataPlanes:NULL pixelsWide:size pixelsHigh:size bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+      isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0] autorelease];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+    [image drawInRect:NSMakeRect (0, 0, size, size)];
+    [NSGraphicsContext restoreGraphicsState];
+    g_string_append (out, [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                            writeToFile:@(argv[3]) atomically:YES] ? "OK\n" : "ERR\n");
   } else if (!strcmp (c, "winshot") && argc == 3) {
     NEED_TOP;
     g_string_append (out, shot_native (top, argv[2]) ? "OK\n" : "ERR\n");

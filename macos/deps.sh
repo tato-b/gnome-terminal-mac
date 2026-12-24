@@ -23,6 +23,11 @@ yaru-theme-sound_24.04.2-0ubuntu1_all.deb 16f9b7c5ac12338f49594e60bdd489dde488c9
 fonts-ubuntu_0.869+git20240321-0ubuntu1_all.deb 52c09a231239029c0b53167d7dffd0c9d6a714d5eaf83e758fc15c9718e3b653
 "
 
+# What the largest of its icons are drawn from: the packages have them up to
+# 512 pixels only
+YARU_ICON_URL=https://raw.githubusercontent.com/ubuntu/yaru/24.04.2/icons/src/fullcolor/default/apps/terminal-app.svg
+YARU_ICON_SHA256=e84ecdb2dc146dc6de97721f493b0747802a886c1dc0edcc196610e0d2cc80ab
+
 fetch() { # url sha256
   local file="$DOWNLOADS/${1##*/}"
   if [ ! -f "$file" ] || ! echo "$2  $file" | shasum -a 256 -c - >/dev/null 2>&1; then
@@ -68,6 +73,7 @@ build() { # name meson-args...
 mkdir -p "$DOWNLOADS" "$WORK/src" "$WORK/obj"
 fetch "$GTK_URL" "$GTK_SHA256"
 fetch "$VTE_URL" "$VTE_SHA256"
+fetch "$YARU_ICON_URL" "$YARU_ICON_SHA256"
 
 unpack gtk "$GTK_VERSION" "$GTK_SHA256"
 if [ "$changed" = yes ] || [ ! -f "$PREFIX/lib/libgtk-3.0.dylib" ]; then
