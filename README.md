@@ -30,6 +30,40 @@ Without `--install` the app stays in `build/macos`. `macos/build.sh --help` show
 how to choose other places, or to sign with your own certificate. The app has all
 libraries inside, so Homebrew isn't needed to run it.
 
+### Signing
+
+macOS remembers privacy permissions (access to folders, the camera and so on) by
+the signature of the app. An ad-hoc signature changes with every build, so they are
+forgotten each time. To keep them, create a certificate of your own once. The build
+uses it if it is in the keychain; `SIGN_IDENTITY` chooses another one, or `-` for ad-hoc.
+
+```sh
+cd "$(mktemp -d)" && umask 077
+cat > cert.cnf <<'CNF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = GNOME Terminal Local Signing
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+CNF
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -config cert.cnf
+P=$(/usr/bin/openssl rand -hex 24)
+/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout "pass:$P" -name "GNOME Terminal Local Signing"
+security import id.p12 -k ~/Library/Keychains/login.keychain-db -P "$P" -x -T /usr/bin/codesign
+rm -P key.pem id.p12; rm cert.pem cert.cnf
+```
+
+Only `codesign` may use the key, it can't be exported, and the certificate doesn't
+need to be trusted. It shows as `CSSMERR_TP_NOT_TRUSTED` in
+`security find-identity -p codesigning`; that is fine.
+
+### Uninstall
+
 To uninstall, delete those three files, and the settings in
 `~/.config/glib-2.0/settings/keyfile`.
 

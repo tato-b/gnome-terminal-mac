@@ -9,6 +9,7 @@ BREW=${HOMEBREW_PREFIX:-$(/opt/homebrew/bin/brew --prefix 2>/dev/null || brew --
 # Where to install the Mac app, and what it is called
 APP_NAME="GNOME Terminal"
 BUNDLE_ID=io.github.tato-b.GnomeTerminal
+SIGN_IDENTITY_NAME=${SIGN_IDENTITY_NAME:-GNOME Terminal Local Signing}
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1).0}
 
 export PATH="$BREW/bin:$BREW/opt/gettext/bin:$BREW/opt/libxslt/bin:/usr/bin:/bin:/usr/sbin:/sbin"

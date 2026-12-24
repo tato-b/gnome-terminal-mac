@@ -213,8 +213,8 @@ whose checksums are in `macos/deps.sh`.
 - **Screen readers.** GTK 3 has no accessibility support on macOS, so VoiceOver
   can't read what is in the windows. This is true for all GTK 3 apps.
 - **Privacy permissions.** Programs in the terminal ask for access to folders,
-  the camera and so on as "GNOME Terminal". The app is signed ad hoc, so macOS
-  forgets these permissions after each build, unless `SIGN_IDENTITY` is set.
+  the camera and so on as "GNOME Terminal". macOS remembers that by the signature
+  of the app, so sign it with your own certificate, see the [README](README.md#signing).
 - **Not notarized.** Fine on the Mac it was built on. A copy that was downloaded
   to another one is blocked by Gatekeeper at first.
 - **F11** is Show Desktop in macOS. Turn that off in System Settings › Keyboard ›

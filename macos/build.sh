@@ -7,7 +7,8 @@
 #                              its manual page into ~/.local/share/man
 #
 # Environment:
-#   SIGN_IDENTITY   code signing identity from your keychain (default: ad-hoc)
+#   SIGN_IDENTITY   code signing identity from your keychain, "-" for ad-hoc
+#                   (default: "GNOME Terminal Local Signing" if there is one)
 #   INSTALL_DIR     where --install puts the app (default: ~/Applications)
 #   BIN_DIR         where --install puts the command (default: ~/.local/bin)
 #   GT_DEBUG=1      build with GNOME_TERMINAL_DEBUG support
@@ -20,7 +21,7 @@ install=no
 for arg; do
   case $arg in
     --install) install=yes ;;
-    -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) die "Unknown argument: $arg" ;;
   esac
 done
@@ -60,12 +61,24 @@ ninja -C "$OBJ" install > "$WORK/gnome-terminal.log" 2>&1 ||
     die "build failed, see $WORK/gnome-terminal.log"; }
 
 APP="$WORK/$APP_NAME.app"
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  # By hash, and without -v: self-signed certificates don't count as valid there
+  SIGN_IDENTITY=$(security find-identity -p codesigning 2>/dev/null |
+    awk -v name="\"$SIGN_IDENTITY_NAME\"" 'index($0, name) { print $2; exit }')
+  if [ -n "$SIGN_IDENTITY" ]; then
+    say "Signing with \"$SIGN_IDENTITY_NAME\""
+  else
+    SIGN_IDENTITY=-
+    say "Signing ad-hoc: there is no \"$SIGN_IDENTITY_NAME\" in the keychain."
+    say "macOS will forget the app's privacy permissions after each build, see README.md"
+  fi
+fi
 version=$(sed -n "s/^  version: '\(.*\)',$/\1/p" "$ROOT/meson.build" | head -1)
 build=$(git -C "$ROOT" rev-list --count "$version..HEAD" 2>/dev/null || echo 0)
 say "Creating the app"
 "$BREW/bin/python3" "$here/bundle.py" --app "$APP" --stage "$STAGE" --prefix "$PREFIX" \
   --brew "$BREW" --source "$ROOT" --bundle-id "$BUNDLE_ID" \
-  --version "$version" --build "$version.$build" --sign "${SIGN_IDENTITY:--}"
+  --version "$version" --build "$version.$build" --sign "$SIGN_IDENTITY"
 say "Built $APP"
 
 if [ "$install" = yes ]; then
