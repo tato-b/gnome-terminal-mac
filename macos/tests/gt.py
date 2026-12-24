@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Tests the built app from the outside and the inside.
+
+Usage: macos/tests/run.sh [NAME...]
+
+Runs a separate instance with its own settings, see env.sh. Its windows stay
+behind all others. Links that get "opened" are only recorded, and the clipboard
+is a private one.
+"""
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+import traceback
+
+APP = os.environ['APP']
+T = os.environ['T']
+RUN = os.environ['GNOME_TERMINAL_MACOS_RUNTIME_DIR']
+CONFIG = os.path.join(os.environ['XDG_CONFIG_HOME'], 'glib-2.0/settings/keyfile')
+CLIENT = f'{APP}/Contents/MacOS/gnome-terminal'
+HOME = os.path.expanduser('~')
+
+KEYS = {c: i for i, c in enumerate("asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `") if c != '\0'}
+KEYS |= {'Return': 36, 'Tab': 48, 'space': 49, 'BackSpace': 51, 'Escape': 53, 'F11': 103, 'F10': 109,
+         'F1': 122, 'PageUp': 116, 'PageDown': 121, 'Home': 115, 'End': 119, 'Left': 123, 'Right': 124,
+         'Down': 125, 'Up': 126, 'plus': 24, 'minus': 27, 'Menu': 110}
+
+results = []
+
+
+class Failed(Exception):
+    pass
+
+
+def ctl(*args, program='gnome-terminal-server'):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(f'{RUN}/{program}.sock')
+        s.sendall((shlex.join(map(str, args)) + '\n').encode())
+        reply = b''
+        while data := s.recv(65536):
+            reply += data
+    return reply.decode('utf8', 'replace')
+
+
+def prefs(*args):
+    return ctl(*args, program='gnome-terminal-preferences')
+
+
+def running(program='gnome-terminal-server'):
+    try:
+        ctl('windows', program=program)
+        return True
+    except OSError:
+        return False
+
+
+def wait(func, what, timeout=8):
+    end = time.time() + timeout
+    while True:
+        try:
+            value = func()
+        except OSError:
+            value = None
+        if value:
+            return value
+        if time.time() > end:
+            raise Failed(f'timeout: {what}')
+        time.sleep(0.1)
+
+
+def check(cond, what):
+    if not cond:
+        raise Failed(what)
+
+
+def windows(program='gnome-terminal-server'):
+    res = []
+    for line in ctl('windows', program=program).splitlines():
+        m = re.match(r'(\d+) (\S+) title="(.*)" frame=(\S+?),(\S+) (\d+)x(\d+) style=(\S+) active=(\d) '
+                     r'gtkfocus=(\d) fullscreen=(\d) zoomed=(\d) nr=(\d+)', line)
+        if m:
+            res.append(dict(n=int(m[13]), type=m[2], title=m[3], x=float(m[4]), y=float(m[5]), w=int(m[6]),
+                            h=int(m[7]), style=int(m[8], 16), active=m[9] == '1', fullscreen=m[11] == '1',
+                            zoomed=m[12] == '1'))
+    return res
+
+
+def terms():
+    return [w for w in windows() if w['type'] == 'TerminalWindow']
+
+
+def menus(program='gnome-terminal-server'):
+    """Shown context and combo box menus, but not tooltips"""
+    return [w for w in windows(program) if w['type'] == 'GtkWindow' and
+            'Menu id=' in ctl('dump', w['n'], program=program)]
+
+
+def pick(item, program='gnome-terminal-server'):
+    """Clicks on an item in a context menu"""
+    popup = wait(lambda: menus(program), 'menu')[0]
+    time.sleep(0.5)  # so that it isn't taken for the end of the click that opened the menu
+    items = widgets(popup['n'], prefs if program != 'gnome-terminal-server' else ctl)
+    w = next((w for w in items if w.text == item), None)
+    check(w, f'{item} in the menu: {[w.text for w in items if w.text]}')
+    w.click()
+
+
+def gt(*args, cwd=HOME, ok=True, **kw):
+    # Not pipes: the server inherits them in test instances
+    with open(f'{T}/out', 'w+') as out, open(f'{T}/err', 'w+') as err:
+        r = subprocess.run([CLIENT, *args], cwd=cwd, stdout=out, stderr=err, timeout=30, **kw)
+        out.seek(0)
+        err.seek(0)
+        r.stdout, r.stderr = out.read(), err.read()
+    if ok:
+        check(r.returncode == 0, f'gnome-terminal {args}: {r.returncode} {r.stderr}')
+    return r
+
+
+def key(spec, n=None, p=ctl):
+    """key('ctrl+shift+t')"""
+    *mods, name = spec.split('+') if spec != '+' else ['+']
+    p('key', active() if n is None else n, '+'.join(mods) or '-', KEYS[name])
+    time.sleep(0.08)
+
+
+def active():
+    for w in terms():
+        if w['active']:
+            return w['n']
+    raise Failed('no active window')
+
+
+def text(n=None):
+    return ctl('text', active() if n is None else n)
+
+
+def run(command, expect=None, n=None):
+    """Types a command into the shell"""
+    n = active() if n is None else n
+    ctl('type', n, command)
+    ctl('key', n, '-', 36)
+    if expect is not None:
+        wait(lambda: re.search(expect, text(n), re.M), f'{expect!r} after {command!r}')
+
+
+def feed(data, n=None):
+    ctl('feed', active() if n is None else n, data)
+
+
+class Widget:
+    def __init__(self, line, top, p):
+        m = re.match(r'( *)(\S+) id=(.*?) (-?\d+),(-?\d+) (\d+)x(\d+)(.*)', line)
+        self.depth, self.type, self.id = len(m[1]) // 2, m[2], m[3]
+        self.x, self.y, self.w, self.h = map(int, m.group(4, 5, 6, 7))
+        self.sensitive = 'insensitive' not in m[8]
+        t = re.search(r'text="(.*)"', m[8], re.S)
+        self.text = t[1] if t else None
+        a = re.search(r'active=(-?\d+)', m[8])
+        self.active = int(a[1]) if a else None
+        self.top, self.p = top, p
+
+    def click(self, button=1, clicks=1, mods='-', dx=None, dy=None):
+        x = self.x + (self.w // 2 if dx is None else dx)
+        y = self.y + (self.h // 2 if dy is None else dy)
+        self.p('mouse', self.top, 'move', 1, x, y)
+        time.sleep(0.35)
+        for c in range(1, clicks + 1):
+            self.p('mouse', self.top, 'down', button, x, y, mods, c)
+            self.p('mouse', self.top, 'up', button, x, y, mods, c)
+        time.sleep(0.3)
+
+
+def menu(*path):
+    reply = ctl('menu', *path)
+    check(reply == 'OK\n', f'menu item {path}: {reply}')
+    time.sleep(0.2)
+
+
+def widgets(n=None, p=ctl):
+    n = active() if n is None else n
+    lines = []
+    for line in p('dump', n).split('\n'):
+        if re.match(r' *\S+ id=.* -?\d+,-?\d+ \d+x\d+', line):
+            lines.append(line)
+        elif lines:
+            lines[-1] += '\n' + line
+    return [Widget(line, n, p) for line in lines]
+
+
+def find(n=None, p=ctl, **attrs):
+    for w in widgets(n, p):
+        if all(getattr(w, k) == v for k, v in attrs.items()):
+            return w
+    return None
+
+
+def terminal(n=None):
+    return find(n, type='TerminalScreen')
+
+
+def tabs(n=None):
+    ws = widgets(n)
+    labels = [w for w in ws if w.type == 'TerminalTabLabel']
+    return labels
+
+
+def ntabs(n=None):
+    """The number of tabs, 1 if there is no tab bar"""
+    return len(tabs(n)) or 1
+
+
+def settings():
+    try:
+        with open(CONFIG) as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
+
+
+def gsettings(*args):
+    env = dict(os.environ, GSETTINGS_BACKEND='keyfile',
+               GSETTINGS_SCHEMA_DIR=f'{APP}/Contents/Resources/share/glib-2.0/schemas')
+    return subprocess.run(['gsettings', *args], env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+SCHEMA = 'org.gnome.Terminal.Legacy.Settings'
+SPATH = 'org.gnome.Terminal.Legacy.Settings:/org/gnome/terminal/legacy/'
+
+
+def set_global(k, v):
+    gsettings('set', SCHEMA, k, v)
+    time.sleep(0.3)
+
+
+def close_all():
+    if not running():
+        return
+    for _ in range(20):
+        ws = windows()
+        if not ws:
+            break
+        dialogs = [w for w in ws if w['type'] == 'GtkMessageDialog']
+        if dialogs:
+            b = find(dialogs[0]['n'], type='GtkLabel', text='Close Terminal') or \
+                find(dialogs[0]['n'], type='GtkLabel', text='Close Window')
+            if b:
+                b.click()
+        else:
+            w = next((w for w in ws if w['type'] == 'TerminalWindow'), None)
+            if ws[0]['type'] == 'GtkWindow' or not w:  # menus and dialogs
+                ctl('key', ws[0]['n'], '-', KEYS['Escape'])
+            else:
+                ctl('action', w['n'], 'win.close::window')
+        time.sleep(0.4)
+
+
+def close_prefs():
+    ctl('key', 0, '-', KEYS['Escape'], program='gnome-terminal-preferences')  # popups
+    time.sleep(0.3)
+    ctl('key', 0, 'cmd', KEYS['w'], program='gnome-terminal-preferences')
+    wait(lambda: not running('gnome-terminal-preferences'), 'preferences process ends')
+
+
+def stop():
+    """Closes everything and waits for the exit"""
+    for func in close_prefs, close_all:
+        try:
+            func()
+        except OSError:
+            pass
+    wait(lambda: not running(), 'server exit', 15)
+
+
+def reset(**kw):
+    """One new window with default settings"""
+    stop()
+    for f in [CONFIG]:
+        if os.path.exists(f):
+            os.unlink(f)
+    gsettings('set', SCHEMA, 'always-check-default-terminal', 'false')
+    gt(**kw)
+    wait(lambda: len(terms()) == 1 and re.search(r'\$ $', text(0).rstrip('\n')), 'prompt')
+
+
+tests = []
+
+
+def test(func):
+    tests.append(func)
+    return func
+
+
+def main():
+    names = sys.argv[1:]
+    failed = 0
+    for func in tests:
+        name = func.__name__
+        if names and name not in names:
+            continue
+        start = time.time()
+        try:
+            func()
+            print(f'PASS {name}: {func.__doc__} ({time.time() - start:.1f} s)', flush=True)
+        except Exception as e:
+            failed += 1
+            print(f'FAIL {name}: {func.__doc__}\n     {type(e).__name__}: {e}', flush=True)
+            if not isinstance(e, Failed):
+                traceback.print_exc()
+            try:
+                for w in windows():
+                    ctl('winshot', w['n'], f'{T}/shots/fail-{name}-{w["n"]}.png')
+            except OSError:
+                print('     the server is not running')
+    if not names or 'keep' not in names:
+        stop()
+    print(f'{failed} failed')
+    return 1 if failed else 0

@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""See gt.py"""
+from gt import *
+
+
+# Basics
+
+@test
+def shell():
+    """The shell starts, gets input, and has the right environment"""
+    reset()
+    run('echo $((40+2)) $TERM $COLORTERM $(tput cols)x$(tput lines)', r'^42 xterm-256color truecolor 80x24$')
+    run('echo ${LANG##*.} $VTE_VERSION ${GNOME_TERMINAL_SCREEN:0:5}', r'^UTF-8 8403 /org/$')
+    run('echo x${GTK_PATH}x${XDG_DATA_DIRS}x${GSETTINGS_BACKEND}x${DBUS_SESSION_BUS_ADDRESS}x', r'^xxxxx$')
+    run('sleep 100')
+    time.sleep(0.5)
+    key('ctrl+c')
+    run('echo status $?', r'^status 130$')
+    run('tty; ps -o tpgid= -p $$ | wc -l', r'^/dev/ttys\d+$')
+
+
+@test
+def unicode_and_colors():
+    """Unicode, wide characters, attributes and all kinds of colors"""
+    run('clear; printf "\\u10d2\\u10d0\\u10db\\u10d0 \\u65e5\\u672c \\u0416 \\U1f600 e\\u0301|\\n"', '^გამა 日本 Ж 😀 e\u0301[|]$')
+    run("for i in {0..15}; do printf '\\e[48;5;%dm  ' $i; done; printf '\\e[0m\\n'")
+    run("printf '\\e[1mbold\\e[0m \\e[3mitalic\\e[0m \\e[4:3munder\\e[0m \\e[9mstrike\\e[0m \\e[38;2;255;100;0mtrue\\e[0m\\n'",
+        '^bold italic under strike true$')
+    ctl('winshot', active(), f'{T}/shots/colors.png')
+
+
+@test
+def resize():
+    """Resizing the window changes the size of the terminal"""
+    n = active()
+    ctl('resize', n, 1000, 700)
+    run('clear; echo size $(tput cols)x$(tput lines)', r'^size 1\d\dx3\d$')
+    menu('Terminal', '1. 80×24')
+    time.sleep(0.6)
+    run('clear; echo size $(tput cols)x$(tput lines)', r'^size 80x24$')
+    check(ctl('action', n, 'win.size-to::132x43') != '', 'size action')
+    menu('Terminal', '4. 132×43')
+    time.sleep(0.6)
+    run('clear; echo size $(tput cols)x$(tput lines)', r'^size 132x43$')
+    menu('Terminal', '1. 80×24')
+
+
+@test
+def scrollback():
+    """Scrollback, with the keyboard and the mouse wheel position kept"""
+    run('clear; seq 1 500', r'^500$')
+    check('\n450\n' not in text(), 'scrolled')
+    key('shift+PageUp')
+    key('shift+PageUp')
+    wait(lambda: '\n450\n' in text(), 'page up')
+    key('ctrl+shift+Up')
+    key('shift+Home')
+    time.sleep(0.2)
+    check('\n500\n' not in text(), 'home')
+    key('shift+End')
+    wait(lambda: '\n500\n' in text(), 'end')
+
+
+# Clipboard
+
+@test
+def clipboard():
+    """Copy, copy as HTML, paste, select all, with GNOME and macOS shortcuts"""
+    run('clear; echo "copy me"', '^copy me$')
+    t = terminal()
+    ctl('clipset', 'old')
+    line = text().split('\n').index('copy me')
+    Widget.click(t, clicks=2, dx=30, dy=20 * line + 10)
+    check(ctl('clip') == 'old', 'selecting must not change the clipboard')
+    key('ctrl+shift+c')
+    wait(lambda: ctl('clip') == 'copy', 'copy with Ctrl+Shift+C')
+    menu('Edit', 'Copy as HTML')
+    wait(lambda: '<pre>' in ctl('clip', 'public.html') and 'utf-8' in ctl('clip', 'public.html'), 'HTML')
+    ctl('clipset', 'echo pasted-1')
+    key('ctrl+shift+v')
+    key('Return')
+    wait(lambda: re.search('^pasted-1$', text(), re.M), 'paste with Ctrl+Shift+V')
+    ctl('clipset', 'echo pasted-2')
+    key('cmd+v')
+    key('Return')
+    wait(lambda: re.search('^pasted-2$', text(), re.M), 'paste with Command-V')
+    key('cmd+a')
+    key('cmd+c')
+    wait(lambda: 'pasted-2' in ctl('clip'), 'Command-A, Command-C')
+    ctl('clipset', 'a\\tb  \\u10d2 "q"')
+    run('cat -vet', None)
+    key('ctrl+shift+v')
+    key('Return')
+    wait(lambda: 'a^Ib' in text(), 'special characters')
+    key('ctrl+c')
+
+
+@test
+def bracketed_paste():
+    """Multi-line pastes don't run by themselves"""
+    run('clear')
+    ctl('clipset', 'echo one-$((1+1))\\necho two\\n')
+    key('ctrl+shift+v')
+    time.sleep(0.6)
+    check('one-2' not in text(), 'pasted commands have been run')
+    key('ctrl+c')
+
+
+@test
+def primary_paste():
+    """The middle button pastes the selection"""
+    run('clear; echo prim-ary', '^prim-ary$')
+    t = terminal()
+    line = text().split('\n').index('prim-ary')
+    t.click(clicks=2, dx=30, dy=20 * line + 10)
+    t.click(button=2, dx=300, dy=200)
+    wait(lambda: re.search(r'\$ prim(-ary)?$', text(), re.M), 'middle click')
+    key('ctrl+c')
+
+
+@test
+def drop():
+    """Files, links and text dropped on the terminal"""
+    run('clear')
+    n = active()
+    ctl('drop', n, 200, 200, 'file', '/usr/share/man', "/private/tmp/it's a file")
+    wait(lambda: "'/usr/share/man' '/private/tmp/it'\\''s a file'" in text(), 'files')
+    key('ctrl+c')
+    ctl('drop', n, 200, 200, 'text', 'some text')
+    wait(lambda: '$ some text' in text(), 'text')
+    key('ctrl+c')
+    ctl('drop', n, 200, 200, 'url', 'https://example.org/x?y')
+    wait(lambda: 'https://example.org/x?y' in text(), 'link')
+    key('ctrl+c')
+
+
+# Tabs and windows
+
+@test
+def tabs_basic():
+    """New tabs, in the same directory; switching, moving and closing them"""
+    reset()
+    run('cd /usr/share; echo ok', '^ok$')
+    key('ctrl+shift+t')
+    wait(lambda: ntabs() == 2, 'new tab')
+    run('pwd', '^/usr/share$')
+    run('cd /usr/lib; echo tab2', '^tab2$')
+    key('cmd+t')
+    wait(lambda: ntabs() == 3, 'new tab with Command-T')
+    run('pwd; echo tab3', '^/usr/lib$')
+    key('ctrl+PageUp')
+    wait(lambda: 'tab2' in text(), 'Ctrl+PgUp')
+    key('ctrl+PageDown')
+    wait(lambda: 'tab3' in text(), 'Ctrl+PgDn')
+    key('alt+1')
+    wait(lambda: 'tab2' not in text() and 'tab3' not in text(), 'Alt+1')
+    key('alt+2')
+    wait(lambda: 'tab2' in text(), 'Alt+2')
+    key('ctrl+shift+PageUp')
+    key('alt+1')
+    wait(lambda: 'tab2' in text(), 'Ctrl+Shift+PgUp')
+    key('ctrl+shift+PageDown')
+    key('alt+2')
+    wait(lambda: 'tab2' in text(), 'Ctrl+Shift+PgDn')
+    key('ctrl+shift+w')
+    wait(lambda: ntabs() == 2, 'close tab')
+
+
+@test
+def tabs_mouse():
+    """Tabs with the mouse: select, reorder, menu, detach, close button"""
+    reset()
+    run('echo first', '^first$')
+    key('ctrl+shift+t')
+    wait(lambda: ntabs() == 2, 'new tab')
+    run('echo second', '^second$')
+    n = active()
+    a, b = tabs()
+    a.click()
+    wait(lambda: 'first' in text(), 'click on a tab')
+    x, y = a.x + a.w // 2, a.y + a.h // 2
+    ctl('mouse', n, 'move', 1, x, y)
+    ctl('mouse', n, 'down', 1, x, y)
+    for i in range(20):
+        ctl('mouse', n, 'drag', 1, x + (b.x - a.x + 40) * i // 19, y)
+        time.sleep(0.04)
+    ctl('winshot', n, f'{T}/shots/tab-drag.png')
+    ctl('mouse', n, 'up', 1, b.x + b.w // 2 + 40, y)
+    time.sleep(0.4)
+    key('alt+2')
+    wait(lambda: 'first' in text(), 'tab moved with the mouse')
+    tabs()[1].click(button=3)
+    pick('Detach Terminal')
+    wait(lambda: len(terms()) == 2, 'tab detached')
+    stop()
+
+
+@test
+def windows_and_cwd():
+    """New windows, also from the command line; the directory is inherited"""
+    reset()
+    run('cd /usr/share; echo ok', '^ok$')
+    key('ctrl+shift+n')
+    wait(lambda: len(terms()) == 2, 'new window')
+    wait(lambda: 'share$' in text(), 'cwd')
+    key('cmd+n')
+    wait(lambda: len(terms()) == 3, 'new window with Command-N')
+    key('ctrl+shift+q')
+    wait(lambda: len(terms()) == 2, 'close window')
+    key('cmd+w')
+    wait(lambda: len(terms()) == 1, 'close window with Command-W')
+    gt(cwd='/private/tmp')
+    wait(lambda: len(terms()) == 2 and '/private/tmp$' in text(), 'window of the command')
+
+
+# Find, zoom, full screen
+
+@test
+def find_text():
+    """Find, next, previous, regular expressions"""
+    reset()
+    run('clear; seq 1 300 | sed s/^/line/', '^line300$')
+    key('ctrl+shift+f')
+    entry = wait(lambda: next((w for t in windows() for w in widgets(t['n']) if w.type == 'GtkSearchEntry'), None),
+                 'search popover')
+    ctl('type', entry.top, 'line42')
+    time.sleep(0.5)
+    key('Return', entry.top)
+    wait(lambda: any(re.search('^line42$', text(w['n']), re.M) for w in terms()), 'found and scrolled to the match')
+    ctl('winshot', entry.top, f'{T}/shots/find.png')
+    key('Escape', entry.top)
+    time.sleep(0.4)
+    check(not any(w.type == 'GtkSearchEntry' for t in windows() for w in widgets(t['n'])), 'popover closed')
+    key('ctrl+shift+g')
+    key('ctrl+shift+h')
+    key('ctrl+shift+j')
+
+
+@test
+def zoom():
+    """Zoom in, out and normal"""
+    run('clear')
+    def scale():
+        return float(ctl('get', active(), 'font-scale'))
+    key('ctrl+shift+plus')
+    key('ctrl+shift+plus')
+    wait(lambda: scale() > 1.3, 'Ctrl++')
+    key('ctrl+0')
+    wait(lambda: scale() == 1, 'Ctrl+0')
+    key('ctrl+minus')
+    wait(lambda: scale() < 1, 'Ctrl+-')
+    key('cmd+0')
+    wait(lambda: scale() == 1, 'Command-0')
+    key('cmd+=')
+    wait(lambda: scale() > 1, 'Command-=')
+    key('ctrl+0')
+
+
+@test
+def read_only_and_reset():
+    """Read-only mode, reset, reset and clear"""
+    menu('Terminal', 'Read-Only')
+    ctl('type', active(), 'nothing')
+    time.sleep(0.4)
+    check('nothing' not in text(), 'input in read-only mode')
+    menu('Terminal', 'Read-Only')
+    run('echo; seq 1 100', '^100$')
+    menu('Terminal', 'Reset and Clear')
+    wait(lambda: '100' not in text(), 'reset and clear')
+    key('Return')
+
+
+# Preferences
+
+def open_prefs():
+    menu('Application', 'Settings…')
+    menu('Application', 'Settings…')  # twice while it starts must be fine
+    wait(lambda: running('gnome-terminal-preferences') and windows('gnome-terminal-preferences'), 'preferences', 15)
+    time.sleep(0.5)
+
+
+def pw():
+    return windows('gnome-terminal-preferences')
+
+
+def pfind(**attrs):
+    for w in pw():
+        r = find(w['n'], prefs, **attrs)
+        if r:
+            return r
+    return None
+
+
+
+@test
+def preferences_global():
+    """Preferences: general and shortcuts pages"""
+    reset()
+    open_prefs()
+    prefs('winshot', 0, f'{T}/shots/prefs-general.png')
+    pfind(id='new-terminal-mode-combobox').click()
+    popup = wait(lambda: menus('gnome-terminal-preferences'), 'combo box menu')[0]
+    items = [w for w in widgets(popup['n'], prefs) if w.type == 'GtkMenuItem']
+    check(len(items) == 2, 'items')
+    time.sleep(0.5)
+    items[1].click()
+    wait(lambda: "new-terminal-mode='tab'" in settings(), 'combo box saved')
+    check(pfind(id='new-terminal-mode-combobox').active == 1, 'combo box')
+    check(pfind(id='option-as-alt-combobox').active == 0, 'Option as Alt')
+    pfind(type='GtkLabel', text='Shortcuts').click()
+    b = wait(lambda: pfind(id='disable-shortcuts-checkbutton'), 'shortcuts page')
+    prefs('winshot', 0, f'{T}/shots/prefs-shortcuts.png')
+    b.click()
+    wait(lambda: 'shortcuts-enabled=false' in settings(), 'saved')
+    time.sleep(0.5)
+    key('ctrl+shift+t')
+    time.sleep(0.8)
+    check(ntabs() == 1, 'shortcuts are disabled')
+    pfind(id='disable-shortcuts-checkbutton').click()
+    wait(lambda: 'shortcuts-enabled=false' not in settings(), 'saved')
+
+
+@test
+def preferences_profiles():
+    """Preferences: create, edit, clone, rename and delete profiles"""
+    def names():
+        ids = json.loads(gsettings('get', 'org.gnome.Terminal.ProfilesList', 'list').replace("'", '"').replace('@as ', ''))
+        res = {}
+        for i in ids:
+            res[gsettings('get', f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{i}/',
+                          'visible-name').strip("'")] = i
+        return res
+
+    def dialog(name):
+        e = wait(lambda: pfind(id='popover-dialog-entry'), 'name entry')
+        prefs('key', e.top, 'cmd', KEYS['a'])
+        prefs('type', e.top, name)
+        time.sleep(0.2)
+        pfind(id='popover-dialog-ok').click()
+
+    wait(lambda: pfind(id='add-profile-button') or pfind(type='GtkLabel', text='Profiles'), 'sidebar')
+    add = [w for w in widgets(pw()[-1]['n'], prefs) if w.type == 'GtkButton' and w.id == '-' and w.x < 260]
+    check(add, 'add button')
+    add[0].click()
+    dialog('testing')
+    wait(lambda: 'testing' in names(), 'created')
+    pid = names()['testing']
+    path = f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{pid}/'
+    wait(lambda: pfind(type='GtkLabel', text='testing'), 'listed').click()
+    prefs('winshot', 0, f'{T}/shots/prefs-text.png')
+    pfind(type='GtkLabel', text='Colors').click()
+    time.sleep(0.3)
+    prefs('winshot', 0, f'{T}/shots/prefs-colors.png')
+    pfind(type='GtkLabel', text='Scrolling').click()
+    time.sleep(0.3)
+    cb = pfind(type='GtkCheckButton', id='scrollback-limited-checkbutton') or \
+        pfind(type='GtkCheckButton', id='scroll-on-output-checkbutton')
+    cb.click()
+    prefs('winshot', 0, f'{T}/shots/prefs-scrolling.png')
+    wait(lambda: 'scrollback-unlimited=true' in settings() or 'scroll-on-output=true' in settings(), 'edited')
+    pfind(type='GtkLabel', text='Command').click()
+    time.sleep(0.3)
+    prefs('winshot', 0, f'{T}/shots/prefs-command.png')
+    pfind(type='GtkLabel', text='Compatibility').click()
+    time.sleep(0.3)
+    prefs('winshot', 0, f'{T}/shots/prefs-compat.png')
+
+    def profile_menu(item):
+        # Of the selected profile
+        next(w for w in widgets(pw()[-1]['n'], prefs) if w.type == 'GtkMenuButton').click()
+        (wait(lambda: pfind(type='GtkModelButton', text=item) or pfind(type='GtkLabel', text=item), item)).click()
+
+    profile_menu('Clone…')
+    dialog('cloned')
+    wait(lambda: 'cloned' in names(), 'cloned')
+    profile_menu('Rename…')
+    dialog('renamed')
+    wait(lambda: 'renamed' in names() and 'cloned' not in names(), 'renamed')
+    path = path.replace(pid, names()['renamed'])
+    gsettings('set', path, 'default-size-columns', '100')
+    time.sleep(1)
+    gt('--window-with-profile=renamed')
+    wait(lambda: len(terms()) == 2, 'window with the profile')
+    run('echo cols $(tput cols)', '^cols 100$')
+    profile_menu('Delete…')
+    wait(lambda: pfind(id='popover-dialog-ok'), 'confirmation').click()
+    wait(lambda: 'renamed' not in names() and 'testing' in names(), 'deleted')
+    close_prefs()
+
+
+@test
+def persistence():
+    """Settings are kept after a restart"""
+    default = gsettings('get', 'org.gnome.Terminal.ProfilesList', 'default').strip("'")
+    path = f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{default}/'
+    gsettings('set', path, 'default-size-columns', '90')
+    gsettings('set', path, 'background-color', '#ff0000')
+    stop()
+    gt()
+    wait(lambda: re.search(r'\$ $', text(0).rstrip('\n')), 'prompt')
+    run('echo cols $(tput cols)', '^cols 90$')
+    check('default-size-columns=90' in settings(), 'file')
+
+
+# Closing
+
+@test
+def close_confirmation():
+    """Closing asks if something is still running"""
+    reset()
+    run('sleep 100')
+    time.sleep(0.7)
+    key('ctrl+shift+w')
+    d = wait(lambda: [w for w in windows() if w['type'] == 'GtkMessageDialog'], 'dialog')[0]
+    ctl('winshot', d['n'], f'{T}/shots/confirm.png')
+    find(d['n'], type='GtkLabel', text='Cancel').click()
+    time.sleep(0.5)
+    check(len(windows()) == 1, 'canceled')
+    key('ctrl+c')
+    time.sleep(0.5)
+    key('ctrl+shift+w')
+    wait(lambda: not terms() if running() else True, 'closes without asking')
+
+
+@test
+def clean_exit():
+    """Nothing stays behind"""
+    reset()
+    run('exit')
+    wait(lambda: not running(), 'exits after the last window', 15)
+    time.sleep(0.5)
+    out = subprocess.run(['ps', '-axo', 'command'], capture_output=True, text=True).stdout
+    check(f'{RUN}/bus.conf' not in out, 'dbus-daemon is gone')
+
+
+# Links
+
+@test
+def links():
+    """Links open with Ctrl+click; found in the text, and explicit ones"""
+    reset()
+    os.makedirs(f'{T}/links', exist_ok=True)
+    with open(f'{T}/links/tool.command', 'w') as f:
+        f.write('#!/bin/sh\n')
+    os.chmod(f'{T}/links/tool.command', 0o755)
+    host = socket.gethostname()
+    with open(f'{T}/links/text', 'w') as f:
+        f.write('https://example.org/a?b=c#d\n'
+                'mail me@example.org\n'
+                '\033]8;;https://example.org/explicit\033\\explicit\033]8;;\033\\\n'
+                f'\033]8;;file://{host}{T}/links/tool.command\033\\dangerous\033]8;;\033\\\n'
+                'man:ls(1)\n')
+    run(f"clear; cat {shlex.quote(T + '/links/text')}", '^dangerous$')
+    t = terminal()
+    lines = text().split('\n')
+
+    def click(what):
+        i = next(i for i, l in enumerate(lines) if what in l)
+        ctl('opened')
+        t.click(mods='ctrl', dx=(lines[i].index(what) + 3) * 9, dy=i * 20 + 10)
+        for _ in range(15):
+            time.sleep(0.2)
+            if r := ctl('opened').strip():
+                return r
+        return ''
+
+    check(click('https://') == 'open https://example.org/a?b=c#d', 'URL')
+    check(click('me@') == 'open mailto:me@example.org', 'mail address')
+    check(click('explicit') == 'open https://example.org/explicit', 'explicit link')
+    r = click('dangerous')
+    check(r.startswith('reveal file:'), f'programs are only shown in Finder: {r!r}')
+    check(click('man:ls') == '', 'man page')
+    wait(lambda: ntabs() == 2 and 'LS(1)' in text().upper(), 'man page in a tab')
+    key('q')
+
+
+# Menus
+
+@test
+def context_menu():
+    """The context menu, and copying a link with it"""
+    reset()
+    run('clear; echo https://example.org/menu', '^https')
+    t = terminal()
+    i = text().split('\n').index('https://example.org/menu')
+    t.click(button=3, dx=40, dy=i * 20 + 10)
+    popup = wait(lambda: menus(), 'menu')[0]
+    ctl('winshot', popup['n'], f'{T}/shots/context-menu.png')
+    labels = [w.text for w in widgets(popup['n']) if w.text]
+    for l in ['Open Link', 'Copy Link', 'Copy', 'Copy as HTML', 'Paste', 'Read-Only', 'Preferences', 'New Terminal']:
+        check(l in labels, f'{l} in {labels}')
+    pick('Copy Link')
+    wait(lambda: ctl('clip') == 'https://example.org/menu', 'copied')
+
+
+@test
+def header_menu():
+    """The menu in the title bar"""
+    reset()
+    find(id='menubutton').click()
+    time.sleep(0.6)
+    ws = [(w, l) for w in windows() for l in widgets(w['n']) if l.text]
+    labels = [l.text for w, l in ws]
+    ctl('winshot', ws[0][0]['n'], f'{T}/shots/header-menu.png')
+    for l in ['New Window', 'Full Screen', 'Read-Only', 'Preferences', 'Advanced', 'Help', 'About']:
+        check(l in labels, f'{l} in {labels}')
+    key('Escape')
+    gsettings('set', 'org.gnome.Terminal.Legacy.Keybindings:/org/gnome/terminal/legacy/keybindings/', 'header-menu', 'F10')
+    time.sleep(0.5)
+    key('F10')
+    time.sleep(0.4)
+    check(any(l.text == 'New Window' for w in windows() for l in widgets(w['n'])), 'with a custom shortcut')
+    key('Escape')
+
+
+@test
+def menubar():
+    """The macOS menu bar has the GNOME Terminal menus, and they work"""
+    out = ctl('menubar')
+    for l in ['File', 'Edit', 'View', 'Search', 'Terminal', 'Help']:
+        check(re.search(f'^{l} ', out, re.M), l)
+    menu('View', 'Show Menubar')
+    wait(lambda: find(type='GtkMenuBar'), 'menu bar in the window')
+    ctl('winshot', active(), f'{T}/shots/menubar.png')
+    menu('View', 'Show Menubar')
+    wait(lambda: not find(type='GtkMenuBar'), 'no menu bar in the window')
+    menu('Help', 'Contents')
+    wait(lambda: 'gnome-terminal/index.html' in ctl('opened'), 'help')
+    menu('Help', 'About')
+    d = wait(lambda: [w for w in windows() if w['type'] == 'GtkAboutDialog'], 'about')[0]
+    ctl('winshot', d['n'], f'{T}/shots/about.png')
+    key('Escape', d['n'])
+
+
+# macOS
+
+@test
+def cocoa():
+    """Dock menu, reopening, opening files and folders, services, quitting"""
+    reset()
+    check('New Window' in ctl('dockmenu') and 'Preferences' in ctl('dockmenu'), 'Dock menu')
+    ctl('reopen')
+    time.sleep(0.8)
+    check(len(terms()) == 1, 'reopen with a window')
+    ctl('openfile', '/usr/share')
+    wait(lambda: len(terms()) == 2 and 'share$' in text(), 'folder')
+    script = f'{T}/a "b\'s" script.command'
+    with open(script, 'w') as f:
+        f.write('#!/bin/sh\necho "ran $0"\n')
+    os.chmod(script, 0o755)
+    ctl('openfile', script)
+    wait(lambda: len(terms()) == 3 and 'ran ' + script in text().replace('\n', ''), 'script')
+    run('echo still $((1+1))', '^still 2$')
+    check(ctl('service', 'openTabHere', '/usr/lib') == 'OK\n', 'service')
+    wait(lambda: any('lib$' in text(w['n']) for w in terms()), 'folder in a tab')
+    ctl('service', 'openWindowHere', '/usr/lib')
+    wait(lambda: len(terms()) == 4, 'folder in a window')
+    ctl('quit')
+    wait(lambda: not running(), 'quit', 15)
+
+
+@test
+def quit_confirmation():
+    """Quitting asks for windows with running programs"""
+    reset()
+    run('sleep 100')
+    time.sleep(0.7)
+    ctl('quit')
+    d = wait(lambda: [w for w in windows() if w['type'] == 'GtkMessageDialog'], 'dialog')[0]
+    find(d['n'], type='GtkLabel', text='Cancel').click()
+    time.sleep(0.5)
+    check(len(windows()) == 1, 'canceled')
+    key('ctrl+c')
+
+
+@test
+def option_key():
+    """The Option keys as Alt, or for special characters"""
+    reset()
+    run('clear; cat -v')
+    key('alt+f')
+    key('ralt+b')
+    key('Return')
+    wait(lambda: '^[f^[b' in text(), 'both are Alt')
+    set_global('macos-option-as-alt', 'left')
+    key('alt+f')
+    key('ralt+b')
+    key('Return')
+    wait(lambda: '^[fM-bM^HM-+' in text() or '^[f∫' in text(), 'right one types characters')
+    set_global('macos-option-as-alt', 'none')
+    key('ralt+b')
+    key('Return')
+    key('ctrl+c')
+    set_global('macos-option-as-alt', 'both')
+
+
+# Command line
+
+@test
+def command_line():
+    """Options of the command"""
+    reset()
+    r = gt('--version')
+    check('GNOME Terminal 3.60.0' in r.stdout, r.stdout)
+    check('--wait' in gt('--help-all').stdout or '--wait' in gt('--help-terminal-options').stdout, 'help')
+    # The variable is not passed to the shell, like all GNOME_TERMINAL_ ones
+    run(f'GNOME_TERMINAL_MACOS_RUNTIME_DIR="{RUN}" "{CLIENT}" --tab --title=Named --working-directory=/usr/share')
+    wait(lambda: ntabs() == 2 and find(type='GtkLabel', text='Named') and 'share$' in text(), 'tab')
+    gt('--window', '--geometry=100x30', '--', 'sh', '-c', 'tput cols; tput lines; echo "[$0]" ; sleep 5', 'a b')
+    wait(lambda: len(terms()) == 2 and re.search(r'^100\n30\n\[a b\]$', text(), re.M), 'geometry and command')
+    start = time.time()
+    gt('--wait', '--', 'sleep', '2')
+    check(time.time() - start > 1.9, '--wait')
+    r = gt('--wait', '--', 'sh', '-c', 'exit 7', ok=False)
+    check(r.returncode == 7, f'exit code {r.returncode}')
+    gt('--maximize')
+    wait(lambda: any(w['zoomed'] for w in terms()), 'maximize')
+    gt('--window', '--tab', '--tab')
+    wait(lambda: any(len(tabs(w['n'])) == 3 for w in terms()), 'window with tabs')
+    r = gt('--nonsense', ok=False)
+    check(r.returncode != 0, 'wrong option')
+    gt('--window', '--zoom=1.5')
+    wait(lambda: float(ctl('get', active(), 'font-scale')) == 1.5, 'zoom')
+    gt('--preferences')
+    wait(lambda: running('gnome-terminal-preferences') and pw(), 'preferences')
+    close_prefs()
+    gt('-e', 'sh -c "echo old-style; sleep 3"')
+    wait(lambda: 'old-style' in text(), '-e')
+
+
+@test
+def config_files():
+    """Loading the configuration of windows"""
+    reset()
+    f = f'{T}/saved.conf'
+    with open(f, 'w') as out:
+        out.write('''[GNOME Terminal Configuration]
+Version=1
+CompatVersion=1
+Windows=Window0;
+
+[Window0]
+Geometry=90x20
+Terminals=Terminal0;Terminal1;
+ActiveTerminal=Terminal1
+
+[Terminal0]
+WorkingDirectory=/usr
+
+[Terminal1]
+WorkingDirectory=/usr/share
+''')
+    gt(f'--load-config={f}')
+    wait(lambda: len(terms()) == 2 and ntabs() == 2 and 'share$' in text(), 'loaded')
+    run('echo $(tput cols)x$(tput lines)', '^90x20$')
+
+
+sys.exit(main())

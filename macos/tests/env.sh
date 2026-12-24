@@ -28,6 +28,9 @@ export GNOME_TERMINAL_MACOS_RUNTIME_DIR=${GT_TEST_RUN:-$T/run}
 export GT_TEST_SOCKET_DIR=$GNOME_TERMINAL_MACOS_RUNTIME_DIR
 export XDG_CONFIG_HOME=$T/config
 export GTK_MODULES=$module
+# The shells in the tests are the real ones, keep their history clean
+export HISTFILE=/dev/null
 
 gtt() { "$APP/Contents/MacOS/gnome-terminal" "$@"; }
 ctl() { python3 "$here/tests/ctl.py" "$@"; }
+unset XDG_DATA_DIRS

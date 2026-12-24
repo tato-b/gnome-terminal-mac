@@ -20,6 +20,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #include <dlfcn.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <string.h>
 #include <gio/gio.h>
@@ -58,7 +59,13 @@ static GtkWidget *
 toplevel_nr (int n)
 {
   GList *l = shown_toplevels ();
-  GtkWidget *res = g_list_nth_data (l, n);
+  GtkWidget *res = NULL;
+  if (n < 100)
+    res = g_list_nth_data (l, n);
+  else /* native window number */
+    for (GList *t = l; t && !res; t = t->next)
+      if ([native_window (t->data) windowNumber] == n)
+        res = t->data;
   g_list_free (l);
   return res;
 }
@@ -140,6 +147,7 @@ dump_menu (NSMenu *menu, int depth, GString *out)
 {
   if ([menu delegate] && [[menu delegate] respondsToSelector:@selector (menuNeedsUpdate:)])
     [[menu delegate] menuNeedsUpdate:menu];
+  [menu update];
   for (NSMenuItem *i in [menu itemArray]) {
     g_string_append_printf (out, "%*s%s%s%s%s%s mods=%lx\n", depth * 2, "",
                             [i isSeparatorItem] ? "---" : [[i title] UTF8String],
@@ -226,8 +234,15 @@ bg_order (NSWindow *self, SEL cmd, NSWindowOrderingMode mode, NSInteger relative
           break;
         }
     }
-  } else
+  } else {
+    /* Above our own windows, but below those of everyone else */
+    for (NSWindow *w in [NSApp orderedWindows])
+      if (w != self && [w isVisible]) {
+        orig_order (self, cmd, NSWindowAbove, [w windowNumber]);
+        return;
+      }
     orig_order (self, cmd, NSWindowBelow, 0);
+  }
 }
 
 static void bg_order_front (NSWindow *self, SEL cmd, id sender) { [self orderWindow:NSWindowBelow relativeTo:0]; }
@@ -243,6 +258,79 @@ static BOOL bg_is_key (NSWindow *self, SEL cmd) { return self == fake_key; }
 static id bg_key_window (id self, SEL cmd) { return fake_key; }
 static BOOL bg_yes (id self, SEL cmd) { return YES; }
 static void bg_nothing (id self, SEL cmd, BOOL arg) { }
+
+/* Links and the clipboard belong to the user, too */
+
+static NSMutableArray *opened;
+static NSPasteboard *pasteboard;
+
+static BOOL
+bg_open_url (id self, SEL cmd, NSURL *url)
+{
+  [opened addObject:[@"open " stringByAppendingString:[url absoluteString]]];
+  return YES;
+}
+
+static void
+bg_reveal (id self, SEL cmd, NSArray *urls)
+{
+  for (NSURL *url in urls)
+    [opened addObject:[@"reveal " stringByAppendingString:[url absoluteString]]];
+}
+
+static id bg_pasteboard (id self, SEL cmd) { return pasteboard; }
+
+static id (*orig_pasteboard_with_name) (id, SEL, NSString *);
+
+static id
+bg_pasteboard_with_name (id self, SEL cmd, NSString *name)
+{
+  if (pasteboard && [name isEqualToString:NSPasteboardNameGeneral])
+    return pasteboard;
+  return orig_pasteboard_with_name (self, cmd, name);
+}
+
+/* Events from mouseEventWithType: don't have one */
+static NSInteger (*orig_button_number) (id, SEL);
+
+static NSInteger
+bg_button_number (NSEvent *self, SEL cmd)
+{
+  switch ([self type]) {
+  case NSEventTypeOtherMouseDown:
+  case NSEventTypeOtherMouseUp:
+  case NSEventTypeOtherMouseDragged:
+    return MAX (orig_button_number (self, cmd), 2);
+  case NSEventTypeRightMouseDown:
+  case NSEventTypeRightMouseUp:
+  case NSEventTypeRightMouseDragged:
+    return 1;
+  default:
+    return orig_button_number (self, cmd);
+  }
+}
+
+/* The pointer that the "mouse" command moves */
+static NSPoint mouse_location;
+static NSUInteger mouse_buttons;
+static NSPoint bg_mouse_location (id self, SEL cmd) { return mouse_location; }
+static NSUInteger bg_pressed_buttons (id self, SEL cmd) { return mouse_buttons; }
+
+static NSMenuItem *
+find_menu_item (NSMenu *menu, char **path)
+{
+  if ([menu delegate] && [[menu delegate] respondsToSelector:@selector (menuNeedsUpdate:)])
+    [[menu delegate] menuNeedsUpdate:menu];
+  [menu update];
+  for (NSMenuItem *i in [menu itemArray])
+    if (!strcmp ([[i title] UTF8String], path[0])) {
+      if (!path[1])
+        return i;
+      if ([i submenu])
+        return find_menu_item ([i submenu], path + 1);
+    }
+  return nil;
+}
 
 static void
 replace (Class cls, SEL sel, IMP imp)
@@ -268,6 +356,18 @@ start_background_mode (void)
   replace (app, @selector (mainWindow), (IMP) bg_key_window);
   replace (app, @selector (isActive), (IMP) bg_yes);
   replace (app, @selector (activateIgnoringOtherApps:), (IMP) bg_nothing);
+  opened = [[NSMutableArray alloc] init];
+  replace ([NSWorkspace class], @selector (openURL:), (IMP) bg_open_url);
+  replace ([NSWorkspace class], @selector (activateFileViewerSelectingURLs:), (IMP) bg_reveal);
+  pasteboard = [[NSPasteboard pasteboardWithName:@"io.github.tato-b.GnomeTerminal.test"] retain];
+  Class meta = object_getClass ([NSPasteboard class]);
+  replace (meta, @selector (generalPasteboard), (IMP) bg_pasteboard);
+  orig_pasteboard_with_name = (void *) method_getImplementation (class_getInstanceMethod (meta, @selector (pasteboardWithName:)));
+  replace (meta, @selector (pasteboardWithName:), (IMP) bg_pasteboard_with_name);
+  orig_button_number = (void *) method_getImplementation (class_getInstanceMethod ([NSEvent class], @selector (buttonNumber)));
+  replace (object_getClass ([NSEvent class]), @selector (mouseLocation), (IMP) bg_mouse_location);
+  replace (object_getClass ([NSEvent class]), @selector (pressedMouseButtons), (IMP) bg_pressed_buttons);
+  replace ([NSEvent class], @selector (buttonNumber), (IMP) bg_button_number);
   dispatch_async (dispatch_get_main_queue (), ^{
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
   });
@@ -299,14 +399,20 @@ post_key (NSWindow *win, int keycode, NSEventModifierFlags flags)
     CGEventRef cg = CGEventCreateKeyboardEvent (NULL, (CGKeyCode) keycode, down);
     CGEventSetFlags (cg, (CGEventFlags) flags);
     NSEvent *e = [NSEvent eventWithCGEvent:cg];
+    /* AppKit can't take posted events without characters */
+    NSString *chars = [e characters], *plain = [e charactersIgnoringModifiers];
+    if (![chars length] || [chars characterAtIndex:0] == 0)
+      chars = @" ";
+    if (![plain length] || [plain characterAtIndex:0] == 0)
+      plain = @" ";
     NSEvent *k = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
                                   location:NSZeroPoint
                              modifierFlags:flags
                                  timestamp:[[NSProcessInfo processInfo] systemUptime]
                               windowNumber:[win windowNumber]
                                    context:nil
-                                characters:[e characters] ?: @""
-               charactersIgnoringModifiers:[e charactersIgnoringModifiers] ?: @""
+                                characters:chars
+               charactersIgnoringModifiers:plain
                                  isARepeat:NO
                                    keyCode:keycode];
     CFRelease (cg);
@@ -357,8 +463,71 @@ post_mouse (GtkWidget *top, const char *what, int button, double x, double y,
                                eventNumber:0
                                 clickCount:clicks
                                   pressure:1.0];
+  mouse_location = [win convertPointToScreen:p];
+
+  /* The window server sends these for the real pointer */
+  static NSInteger last_window;
+  if (last_window != [win windowNumber]) {
+    NSWindow *last = last_window ? [NSApp windowWithWindowNumber:last_window] : nil;
+    for (int enter = last ? 0 : 1; enter < 2; enter++) {
+      NSWindow *w = enter ? win : last;
+      NSInteger (*tracking_rect) (id, SEL) = (void *) objc_msgSend;
+      [NSApp postEvent:[NSEvent enterExitEventWithType:enter ? NSEventTypeMouseEntered : NSEventTypeMouseExited
+                                              location:[w convertPointFromScreen:mouse_location]
+                                         modifierFlags:0
+                                             timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                          windowNumber:[w windowNumber]
+                                               context:nil
+                                           eventNumber:0
+                                        trackingNumber:tracking_rect ([w contentView], @selector (trackingRect))
+                                              userData:nil]
+               atStart:NO];
+    }
+    last_window = [win windowNumber];
+  }
+
+  static const NSUInteger bit[] = { 1, 4, 2 };
+  if (!strcmp (what, "down"))
+    mouse_buttons |= bit[button - 1];
+  else if (!strcmp (what, "up"))
+    mouse_buttons &= ~bit[button - 1];
   [NSApp postEvent:e atStart:NO];
   return TRUE;
+}
+
+/* What AppKit passes to the window when something is dragged over it */
+@interface GtTestDragInfo : NSObject
+@property (retain) NSPasteboard *draggingPasteboard;
+@property (assign) NSPoint draggingLocation;
+@end
+
+@implementation GtTestDragInfo
+- (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy | NSDragOperationGeneric; }
+- (id)draggingSource { return nil; }
+- (NSInteger)draggingSequenceNumber { return 1; }
+@end
+
+static void
+drop (GtkWidget *top, double x, double y, const char *type, char **values)
+{
+  NSWindow *win = native_window (top);
+  GtTestDragInfo *info = [[GtTestDragInfo alloc] init];
+  NSMutableArray *objects = [NSMutableArray array];
+  for (; *values; values++) {
+    NSString *str = [NSString stringWithUTF8String:*values];
+    [objects addObject:!strcmp (type, "file") ? [NSURL fileURLWithPath:str] : !strcmp (type, "url") ? [NSURL URLWithString:str] : (id) str];
+  }
+  info.draggingPasteboard = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+  [info.draggingPasteboard clearContents];
+  [info.draggingPasteboard writeObjects:objects];
+  info.draggingLocation = NSMakePoint (x, [[win contentView] frame].size.height - y);
+  mouse_location = [win convertPointToScreen:info.draggingLocation];
+  [(id) win draggingEntered:(id) info];
+  [(id) win draggingUpdated:(id) info];
+  dispatch_after (dispatch_time (DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue (), ^{
+    [(id) win draggingUpdated:(id) info];
+    [(id) win performDragOperation:(id) info];
+  });
 }
 
 /* ---- commands ---- */
@@ -404,6 +573,64 @@ run_command (const char *line)
                             (int) [NSApp isActive], object_getClassName ([native_window (top) firstResponder]));
   } else if (!strcmp (c, "menubar")) {
     dump_menu ([NSApp mainMenu], 0, out);
+  } else if (!strcmp (c, "menu") && argc > 1) {
+    NSMenuItem *i = find_menu_item ([NSApp mainMenu], argv + 1);
+    if (i && [i isEnabled]) {
+      [[i menu] performActionForItemAtIndex:[[i menu] indexOfItem:i]];
+      g_string_append (out, "OK\n");
+    } else
+      g_string_append (out, i ? "ERR disabled\n" : "ERR no such item\n");
+  } else if (!strcmp (c, "clip") && argc == 1) {
+    NSString *str = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+    g_string_append_printf (out, "%s", str ? [str UTF8String] : "");
+  } else if (!strcmp (c, "clip") && argc == 2) {
+    /* types, or a string of a type */
+    NSString *str = !strcmp (argv[1], "types")
+      ? [[[NSPasteboard generalPasteboard] types] componentsJoinedByString:@" "]
+      : [[NSPasteboard generalPasteboard] stringForType:[NSString stringWithUTF8String:argv[1]]];
+    g_string_append_printf (out, "%s", str ? [str UTF8String] : "");
+  } else if (!strcmp (c, "clipset") && argc == 2 && pasteboard) {
+    g_autofree char *str = g_strcompress (argv[1]);
+    [pasteboard clearContents];
+    [pasteboard setString:[NSString stringWithUTF8String:str] forType:NSPasteboardTypeString];
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "opened")) {
+    g_string_append_printf (out, "%s\n", [[opened componentsJoinedByString:@"\n"] UTF8String]);
+    [opened removeAllObjects];
+  } else if (!strcmp (c, "reopen")) {
+    [[NSApp delegate] applicationShouldHandleReopen:NSApp hasVisibleWindows:shown_toplevels () != NULL];
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "openfile") && argc == 2) {
+    [[NSApp delegate] application:NSApp openURLs:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]]]];
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "dockmenu")) {
+    dump_menu ([[NSApp delegate] applicationDockMenu:NSApp], 0, out);
+  } else if (!strcmp (c, "service") && argc == 3) {
+    /* message, and path of a folder */
+    NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+    [pb writeObjects:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]]]];
+    SEL sel = NSSelectorFromString ([NSString stringWithFormat:@"%s:userData:error:", argv[1]]);
+    NSString *error = nil;
+    id provider = [NSApp servicesProvider];
+    if ([provider respondsToSelector:sel]) {
+      ((void (*) (id, SEL, NSPasteboard *, NSString *, NSString **)) objc_msgSend) (provider, sel, pb, @"", &error);
+      g_string_append_printf (out, "%s\n", error ? [error UTF8String] : "OK");
+    } else
+      g_string_append (out, "ERR no such service\n");
+  } else if (!strcmp (c, "drop") && argc > 5) {
+    NEED_TOP;
+    drop (top, atoi (argv[2]), atoi (argv[3]), argv[4], argv + 5);
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "quit")) {
+    dispatch_async (dispatch_get_main_queue (), ^{ [NSApp terminate:nil]; });
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "resize") && argc == 4) {
+    NEED_TOP;
+    NSWindow *w = native_window (top);
+    NSRect f = [w frame];
+    f.size = NSMakeSize (atoi (argv[2]), atoi (argv[3]));
+    [w setFrame:f display:YES];
+    g_string_append (out, "OK\n");
   } else if (!strcmp (c, "shot") && argc == 3) {
     NEED_TOP;
     g_string_append (out, shot_cairo (top, argv[2]) ? "OK\n" : "ERR\n");
@@ -503,6 +730,13 @@ incoming_cb (GSocketService *s, GSocketConnection *conn, GObject *src, gpointer 
   return TRUE;
 }
 
+static void
+exception_handler (NSException *e)
+{
+  g_autofree char *path = g_build_filename (g_getenv ("GT_TEST_SOCKET_DIR"), "exception.log", NULL);
+  g_file_set_contents (path, [[NSString stringWithFormat:@"%@: %@\n%@\n", e.name, e.reason, e.callStackSymbols] UTF8String], -1, NULL);
+}
+
 __attribute__ ((visibility ("default"))) void
 gtk_module_init (int *argc, char ***argv)
 {
@@ -522,6 +756,8 @@ gtk_module_init (int *argc, char ***argv)
   }
   if (g_strcmp0 (g_getenv ("GT_TEST_FOREGROUND"), "1") != 0)
     start_background_mode ();
+
+  NSSetUncaughtExceptionHandler (exception_handler);
 
   g_signal_connect (service, "incoming", G_CALLBACK (incoming_cb), NULL);
   g_socket_service_start (service);
