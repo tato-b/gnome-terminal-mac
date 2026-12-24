@@ -229,6 +229,7 @@ def gsettings(*args):
     return subprocess.run(['gsettings', *args], env=env, capture_output=True, text=True, check=True).stdout.strip()
 
 
+DEFAULT_NAME = "Unnamed"
 SCHEMA = 'org.gnome.Terminal.Legacy.Settings'
 SPATH = 'org.gnome.Terminal.Legacy.Settings:/org/gnome/terminal/legacy/'
 

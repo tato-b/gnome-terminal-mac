@@ -311,6 +311,25 @@ bg_button_number (NSEvent *self, SEL cmd)
   }
 }
 
+/* Scroll events can only be made without a window */
+static NSEvent *scroll_event;
+static NSWindow *scroll_window;
+static NSPoint scroll_point;
+static NSWindow *(*orig_event_window) (id, SEL);
+static NSPoint (*orig_event_location) (id, SEL);
+
+static NSWindow *
+bg_event_window (NSEvent *self, SEL cmd)
+{
+  return [self type] == NSEventTypeScrollWheel ? scroll_window : orig_event_window (self, cmd);
+}
+
+static NSPoint
+bg_event_location (NSEvent *self, SEL cmd)
+{
+  return [self type] == NSEventTypeScrollWheel ? scroll_point : orig_event_location (self, cmd);
+}
+
 /* The pointer that the "mouse" command moves */
 static NSPoint mouse_location;
 static NSUInteger mouse_buttons;
@@ -369,6 +388,10 @@ start_background_mode (void)
   replace (object_getClass ([NSEvent class]), @selector (mouseLocation), (IMP) bg_mouse_location);
   replace (object_getClass ([NSEvent class]), @selector (pressedMouseButtons), (IMP) bg_pressed_buttons);
   replace ([NSEvent class], @selector (buttonNumber), (IMP) bg_button_number);
+  orig_event_window = (void *) method_getImplementation (class_getInstanceMethod ([NSEvent class], @selector (window)));
+  replace ([NSEvent class], @selector (window), (IMP) bg_event_window);
+  orig_event_location = (void *) method_getImplementation (class_getInstanceMethod ([NSEvent class], @selector (locationInWindow)));
+  replace ([NSEvent class], @selector (locationInWindow), (IMP) bg_event_location);
   dispatch_async (dispatch_get_main_queue (), ^{
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
   });
@@ -652,6 +675,17 @@ run_command (const char *line)
   } else if (!strcmp (c, "drop") && argc > 5) {
     NEED_TOP;
     drop (top, atoi (argv[2]), atoi (argv[3]), argv[4], argv + 5);
+    g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "wheel") && argc == 5) {
+    /* wheel WINDOW X Y LINES */
+    NEED_TOP;
+    CGEventRef cg = CGEventCreateScrollWheelEvent (NULL, kCGScrollEventUnitLine, 1, atoi (argv[4]));
+    [scroll_event release];
+    scroll_event = [[NSEvent eventWithCGEvent:cg] retain];
+    CFRelease (cg);
+    scroll_window = native_window (top);
+    scroll_point = NSMakePoint (atoi (argv[2]), [[scroll_window contentView] bounds].size.height - atoi (argv[3]));
+    [NSApp postEvent:scroll_event atStart:NO];
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "quit")) {
     dispatch_async (dispatch_get_main_queue (), ^{ [NSApp terminate:nil]; });

@@ -235,6 +235,46 @@ def find_text():
     key('ctrl+shift+h')
     key('ctrl+shift+j')
 
+    # Regular expression
+    key('ctrl+shift+f')
+    entry = wait(lambda: next((w for t in windows() for w in widgets(t['n']) if w.type == 'GtkSearchEntry'), None),
+                 'search popover')
+    find(entry.top, id='regex_checkbutton').click()
+    key('cmd+a', entry.top)
+    ctl('type', entry.top, 'e1[2-3]7$')
+    time.sleep(0.5)
+    key('Return', entry.top)
+    wait(lambda: any(re.search('^line137$', text(w['n']), re.M) for w in terms()), 'regular expression')
+    key('Escape', entry.top)
+
+
+@test
+def more_text():
+    """Mouse wheel, rewrapping, triple click"""
+    reset()
+    run('clear; seq 1 500', '^500$')
+    n = active()
+    ctl('mouse', n, 'move', 1, 200, 200)
+    for _ in range(5):
+        ctl('wheel', n, 200, 200, 5)
+    wait(lambda: '\n500\n' not in text(), 'wheel scrolls up')
+    for _ in range(9):
+        ctl('wheel', n, 200, 200, -5)
+    wait(lambda: '\n500\n' in text(), 'and down')
+    run('clear; printf "%0100d\\n" 7')
+    # Wrapped lines are joined in the text, so it has less lines than the terminal
+    wait(lambda: re.search('^0{99}7$', text(), re.M) and text().count('\n') == 23, 'wrapped')
+    menu('Terminal', '3. 132×24')
+    wait(lambda: re.search('^0{99}7$', text(), re.M) and text().count('\n') == 24, 'rewrapped')
+    menu('Terminal', '1. 80×24')
+    run('clear; echo three little words', '^three little words$')
+    line = text().split('\n').index('three little words')
+    terminal().click(clicks=3, dx=30, dy=20 * line + 10)
+    key('ctrl+shift+c')
+    wait(lambda: ctl('clip').strip() == 'three little words', 'triple click')
+    gt('--window', '--hide-menubar', '--active', f'--profile={DEFAULT_NAME}', '--no-environment')
+    wait(lambda: len(terms()) == 2, 'more options')
+
 
 @test
 def zoom():
@@ -753,6 +793,122 @@ def appearance():
     time.sleep(0.5)
     ctl('winshot', active(), f'{T}/shots/dark.png')
     run('echo still $((1+1))', '^still 2$')
+
+
+@test
+def profile_options():
+    """More profile settings: keys, encoding, spacing, scroll bar, transparency"""
+    reset()
+    default = gsettings('get', 'org.gnome.Terminal.ProfilesList', 'default').strip("'")
+    path = f'org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{default}/'
+
+    def put(k, v):
+        gsettings('set', path, k, v)
+        time.sleep(0.4)
+
+    def pixel(x, y):
+        """RGBA of a pixel in the terminal"""
+        f = f'{T}/shots/pixel'
+        time.sleep(0.5)
+        ctl('shot', active(), f + '.png')
+        t = terminal()
+        subprocess.run([sys.executable, '-c', PIXEL, f + '.png', str(t.x + x), str(t.y + y), str(windows()[0]['w'])],
+                       stdout=open(f, 'w'), check=True)
+        return tuple(map(int, open(f).read().split()))
+
+    run('clear; cat -v')
+    put('backspace-binding', 'ascii-backspace')
+    key('ctrl+v')
+    key('BackSpace')
+    key('Return')
+    wait(lambda: re.search(r'^\^H$', text(), re.M), 'Backspace sends Control-H')
+    key('ctrl+c')
+    run("clear; printf 'caf\\xe9\\n'")
+    time.sleep(0.5)
+    check('café' not in text(), 'UTF-8')
+    put('encoding', 'ISO-8859-1')
+    run("clear; printf 'caf\\xe9\\n'", '^café$')
+    put('encoding', 'UTF-8')
+
+    size = windows()[0]
+    put('cell-height-scale', '1.5')
+    wait(lambda: windows()[0]['h'] > size['h'] + 100, 'cell height')
+    put('cell-width-scale', '1.5')
+    wait(lambda: windows()[0]['w'] > size['w'] + 100, 'cell width')
+    put('cell-height-scale', '1')
+    put('cell-width-scale', '1')
+    check(find(type='GtkScrollbar'), 'scroll bar')
+    put('scrollbar-policy', 'never')
+    wait(lambda: not find(type='GtkScrollbar'), 'no scroll bar')
+
+    check(pixel(300, 300)[3] == 255, 'opaque')
+    put('use-theme-transparency', 'false')
+    put('use-transparent-background', 'true')
+    put('background-transparency-percent', '40')
+    ctl('winshot', active(), f'{T}/shots/transparent.png')
+    a = pixel(300, 300)[3]
+    check(140 < a < 165, f'alpha {a}')
+
+
+# Reads a pixel with only what comes with macOS and the app's GTK
+PIXEL = """
+import struct, sys, zlib
+f, x, y, points = sys.argv[1], *map(int, sys.argv[2:])
+data = open(f, 'rb').read()
+w, h, depth, color = struct.unpack('>IIBB', data[16:26])
+assert depth == 8
+bpp = {2: 3, 6: 4}[color]
+pos, idat = 8, b''
+while pos < len(data):
+    n, kind = struct.unpack('>I4s', data[pos:pos + 8])
+    if kind == b'IDAT':
+        idat += data[pos + 8:pos + 8 + n]
+    pos += n + 12
+raw = zlib.decompress(idat)
+scale = w // points
+x, y = x * scale, y * scale
+prev = bytearray(w * bpp)
+for row in range(y + 1):
+    start = row * (w * bpp + 1)
+    kind, line = raw[start], bytearray(raw[start + 1:start + 1 + w * bpp])
+    for i in range(len(line)):
+        a = line[i - bpp] if i >= bpp else 0
+        b = prev[i]
+        c = prev[i - bpp] if i >= bpp else 0
+        if kind == 1:
+            line[i] = (line[i] + a) & 255
+        elif kind == 2:
+            line[i] = (line[i] + b) & 255
+        elif kind == 3:
+            line[i] = (line[i] + (a + b) // 2) & 255
+        elif kind == 4:
+            p = a + b - c
+            pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+            line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+    prev = line
+print(*prev[x * bpp:x * bpp + bpp], *([255] if bpp == 3 else []))
+"""
+
+
+@test
+def global_options():
+    """Tab bar, new terminals in tabs, menu bar in the window, title"""
+    reset()
+    check(not tabs(), 'no tab bar with one tab')
+    set_global('tab-policy', 'always')
+    wait(tabs, 'tab bar')
+    set_global('tab-position', 'bottom')
+    wait(lambda: tabs()[0].y > 300, 'at the bottom')
+    set_global('new-terminal-mode', 'tab')
+    menu('File', 'New Terminal')
+    wait(lambda: ntabs() == 2, 'new terminal in a tab')
+    menu('View', 'Show Menubar')
+    wait(lambda: find(type='GtkMenuBar') and find(type='GtkAccelLabel', text='Terminal'), 'menu bar in the window')
+    ctl('winshot', active(), f'{T}/shots/menubar.png')
+    menu('View', 'Show Menubar')
+    wait(lambda: not find(type='GtkMenuBar'), 'hidden again')
+    run("printf '\\e]0;my title\\a'; sleep 3")
+    wait(lambda: windows()[0]['title'] == 'my title', 'title')
 
 
 @test
