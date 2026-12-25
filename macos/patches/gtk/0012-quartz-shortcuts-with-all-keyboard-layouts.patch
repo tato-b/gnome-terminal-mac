@@ -1,0 +1,487 @@
+From d3daa4a57ce006885265cfc9c6db9ca941d5b7f6 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:34:55 +0400
+Subject: [PATCH] quartz: Make shortcuts work with all keyboard layouts
+
+Shortcuts are found by the key and level that their letter has on a Latin
+layout. If a key had the same character with and without Shift, or none with
+it, the level was always 0, so that Shift shortcuts of its Latin letter didn't
+work. The level is now that of the modifiers, like with XKB.
+
+The characters of the Option key were a group of their own, before the Latin
+one. Programs that look for a Latin letter in one group after the other found
+them first. Now, a group is a layout, and Option selects its third and fourth
+level.
+
+Also add the Latin letters for layouts that only have some, for keys that have
+several characters or none, and don't let characters of the Option key and the
+keypad hide them.
+
+When editing a shortcut, use the Latin letter of the key, as there is no group
+for each of the layouts that the user has.
+---
+ gdk/quartz/gdkinternal-quartz.h |   6 ++
+ gdk/quartz/gdkkeys-quartz.c     | 184 +++++++++++++++++++++++---------
+ gtk/gtkcellrendereraccel.c      |  53 +++++++++
+ gtk/gtkkeyhash.c                |  25 ++++-
+ 4 files changed, 215 insertions(+), 53 deletions(-)
+
+diff --git a/gdk/quartz/gdkinternal-quartz.h b/gdk/quartz/gdkinternal-quartz.h
+index 14babdf..2cff2a6 100644
+--- a/gdk/quartz/gdkinternal-quartz.h
++++ b/gdk/quartz/gdkinternal-quartz.h
+@@ -118,6 +118,12 @@ NSEvent *  _gdk_quartz_event_loop_get_pending   (void);
+ void       _gdk_quartz_event_loop_release_event (NSEvent *event);
+ 
+ /* Keys */
++
++/* For translating keys that are pressed with Option. This is no group of its own.
++ * It isn't one that others try when they look for a Latin letter, 0 to 3.
++ */
++#define GDK_QUARTZ_OPTION_GROUP 4
++
+ GdkEventType _gdk_quartz_keys_event_type  (NSEvent   *event);
+ gboolean     _gdk_quartz_keys_is_modifier (guint      keycode);
+ gint         _gdk_quartz_keys_get_group   (NSEvent   *event,
+diff --git a/gdk/quartz/gdkkeys-quartz.c b/gdk/quartz/gdkkeys-quartz.c
+index 8c46fdf..298dcd2 100644
+--- a/gdk/quartz/gdkkeys-quartz.c
++++ b/gdk/quartz/gdkkeys-quartz.c
+@@ -60,12 +60,14 @@
+ #include "gdkinternal-quartz.h"
+ 
+ #define NUM_KEYCODES 128
+-/* Group 0 is the current keyboard layout, group 1 the same with the Option key.
+- * Group 2 is a layout with Latin letters, if the current one doesn't have any.
++/* As with other backends, there is a group for each keyboard layout, and in it a
++ * level for each combination of the keys that change the character: nothing,
++ * Shift, Option, Shift+Option. Group 0 is the current layout. Group 1 is one with
++ * Latin letters, if the current one lacks some, without the levels of Option.
+  */
+ #define KEYVALS_PER_KEYCODE 6
+ #define KEYVALS_PER_LAYOUT 4
+-#define N_GROUPS (KEYVALS_PER_KEYCODE / 2)
++#define GROUP_LATIN 1
+ 
+ static GdkKeymap *default_keymap = NULL;
+ 
+@@ -231,28 +233,88 @@ const static struct {
+   { 0xf326, GDK_KEY_dead_belowcomma }
+ };
+ 
+-/* Adds the letters from a keyboard layout that has Latin ones, so that
++static gboolean
++has_latin_letters (void)
++{
++  gboolean found['z' + 1] = { FALSE, };
++  int i;
++
++  for (i = 0; i < NUM_KEYCODES; i++)
++    {
++      guint keyval = keyval_array[i * KEYVALS_PER_KEYCODE];
++
++      if (keyval >= 'a' && keyval <= 'z')
++        found[keyval] = TRUE;
++    }
++
++  for (i = 'a'; i <= 'z'; i++)
++    if (!found[i])
++      return FALSE;
++
++  return TRUE;
++}
++
++static TISInputSourceRef
++copy_us_layout (void)
++{
++  const void *key = kTISPropertyInputSourceID;
++  const void *value = CFSTR ("com.apple.keylayout.US");
++  CFDictionaryRef filter;
++  CFArrayRef list;
++  TISInputSourceRef layout = NULL;
++
++  filter = CFDictionaryCreate (NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks,
++                               &kCFTypeDictionaryValueCallBacks);
++  list = TISCreateInputSourceList (filter, TRUE);
++  CFRelease (filter);
++  if (list != NULL)
++    {
++      if (CFArrayGetCount (list) > 0)
++        layout = (TISInputSourceRef) CFRetain (CFArrayGetValueAtIndex (list, 0));
++      CFRelease (list);
++    }
++
++  return layout;
++}
++
++/* Adds the letters from a keyboard layout that has all Latin ones, so that
+  * shortcuts like Control-C can be found if the current one doesn't.
+  */
+ static void
+ add_latin_group (TISInputSourceRef current)
+ {
+   TISInputSourceRef latin;
+-  CFDataRef data;
++  CFDataRef data = NULL;
+   CFTypeRef id, latin_id;
+   const UCKeyboardLayout *layout;
+   int i, j;
+ 
++  if (has_latin_letters ())
++    return;
++
++  /* The last one that the user had. It can be the current one, as macOS also
++   * counts those without a few of the letters.
++   */
+   latin = TISCopyCurrentASCIICapableKeyboardLayoutInputSource ();
++  if (latin != NULL)
++    {
++      id = TISGetInputSourceProperty (current, kTISPropertyInputSourceID);
++      latin_id = TISGetInputSourceProperty (latin, kTISPropertyInputSourceID);
++      if (id && latin_id && CFEqual (id, latin_id))
++        {
++          CFRelease (latin);
++          latin = NULL;
++        }
++    }
+   if (latin == NULL)
+-    return;
++    latin = copy_us_layout ();
+ 
+-  id = TISGetInputSourceProperty (current, kTISPropertyInputSourceID);
+-  latin_id = TISGetInputSourceProperty (latin, kTISPropertyInputSourceID);
+-  data = TISGetInputSourceProperty (latin, kTISPropertyUnicodeKeyLayoutData);
+-  if (data == NULL || (id && latin_id && CFEqual (id, latin_id)))
++  if (latin != NULL)
++    data = TISGetInputSourceProperty (latin, kTISPropertyUnicodeKeyLayoutData);
++  if (data == NULL)
+     {
+-      CFRelease (latin);
++      if (latin != NULL)
++        CFRelease (latin);
+       return;
+     }
+ 
+@@ -271,7 +333,7 @@ add_latin_group (TISInputSourceRef current)
+                               j ? (shiftKey >> 8) & 0xFF : 0, LMGetKbdType (),
+                               kUCKeyTranslateNoDeadKeysMask, &state,
+                               G_N_ELEMENTS (chars), &n_chars, chars) == noErr &&
+-              n_chars == 1 && chars[0] > 0x20 && chars[0] < 0x7f)
++              n_chars == 1 && chars[0] >= 0x20 && chars[0] < 0x7f)
+             p[KEYVALS_PER_LAYOUT + j] = gdk_unicode_to_keyval (chars[0]);
+         }
+ 
+@@ -429,13 +491,16 @@ update_keymap (void)
+                                     0,
+                                     &state, 4, &nChars, chars);
+ 
+-              /* FIXME: Theoretically, we can get multiple UTF-16
+-               * values; we should convert them to proper unicode and
+-               * figure out whether there are really keyboard layouts
+-               * that give us more than one character for one
+-               * keypress.
++              if (err == noErr && nChars == 2 && state == 0 &&
++                  CFStringIsSurrogateHighCharacter (chars[0]) &&
++                  CFStringIsSurrogateLowCharacter (chars[1]))
++                p[j] = gdk_unicode_to_keyval (CFStringGetLongCharacterForSurrogatePair (chars[0], chars[1]));
++              /* Some keys have more than one character. GtkIMContext types
++               * them. They are no keyval, but the key isn't without any.
+                */
+-              if (err == noErr && nChars == 1)
++              else if (err == noErr && nChars > 1)
++                p[j] = GDK_KEY_VoidSymbol;
++              else if (err == noErr && nChars == 1)
+                 {
+                   int k;
+                   gboolean found = FALSE;
+@@ -479,10 +544,11 @@ update_keymap (void)
+ 
+           if (p[3] == p[2])
+             p[3] = 0;
+-          if (p[2] == p[1])
+-            p[2] = 0;
++          /* Shortcuts with Shift are for the capital letter */
+           if (p[1] == p[0])
+             p[1] = 0;
++          if (p[1] == 0 && p[0] >= 'a' && p[0] <= 'z')
++            p[1] = gdk_keyval_to_upper (p[0]);
+           if (p[0] == p[2] &&
+               p[1] == p[3])
+             p[2] = p[3] = 0;
+@@ -564,6 +630,15 @@ gdk_quartz_keymap_get_scroll_lock_state (GdkKeymap *keymap)
+   return FALSE;
+ }
+ 
++static void
++get_group_and_level (gint  index,
++                     gint *group,
++                     gint *level)
++{
++  *group = index < KEYVALS_PER_LAYOUT ? 0 : GROUP_LATIN;
++  *level = index < KEYVALS_PER_LAYOUT ? index : index - KEYVALS_PER_LAYOUT;
++}
++
+ static gboolean
+ gdk_quartz_keymap_get_entries_for_keyval (GdkKeymap     *keymap,
+                                           guint          keyval,
+@@ -586,8 +661,7 @@ gdk_quartz_keymap_get_entries_for_keyval (GdkKeymap     *keymap,
+       (*n_keys)++;
+ 
+       key.keycode = i / KEYVALS_PER_KEYCODE;
+-      key.group = (i % KEYVALS_PER_KEYCODE) / 2;
+-      key.level = i % 2;
++      get_group_and_level (i % KEYVALS_PER_KEYCODE, &key.group, &key.level);
+ 
+       g_array_append_val (keys_array, key);
+     }
+@@ -640,8 +714,7 @@ gdk_quartz_keymap_get_entries_for_keycode (GdkKeymap     *keymap,
+ 	  GdkKeymapKey key;
+ 
+ 	  key.keycode = hardware_keycode;
+-	  key.group = i / 2;
+-	  key.level = i % 2;
++	  get_group_and_level (i, &key.group, &key.level);
+ 
+ 	  g_array_append_val (keys_array, key);
+ 	}
+@@ -656,17 +729,22 @@ gdk_quartz_keymap_get_entries_for_keycode (GdkKeymap     *keymap,
+   return *n_entries > 0;
+ }
+ 
+-#define GET_KEYVAL(keycode, group, level) (keyval_array[(keycode * KEYVALS_PER_KEYCODE + group * 2 + level)])
+-
+ static guint
+ gdk_quartz_keymap_lookup_key (GdkKeymap          *keymap,
+                               const GdkKeymapKey *key)
+ {
+-  if (key->keycode >= NUM_KEYCODES || key->group < 0 || key->group >= N_GROUPS ||
+-      key->level < 0 || key->level > 1)
++  guint *p;
++
++  if (key->keycode >= NUM_KEYCODES || key->level < 0)
+     return 0;
+ 
+-  return GET_KEYVAL (key->keycode, key->group, key->level);
++  p = keyval_array + key->keycode * KEYVALS_PER_KEYCODE;
++  if (key->group == 0 && key->level < KEYVALS_PER_LAYOUT)
++    return p[key->level];
++  if (key->group == GROUP_LATIN && key->level < KEYVALS_PER_KEYCODE - KEYVALS_PER_LAYOUT)
++    return p[KEYVALS_PER_LAYOUT + key->level];
++
++  return 0;
+ }
+ 
+ static guint
+@@ -676,23 +754,36 @@ translate_keysym (guint           hardware_keycode,
+ 		  gint           *effective_group,
+ 		  gint           *effective_level)
+ {
+-  gint level;
++  guint *keyvals = keyval_array + hardware_keycode * KEYVALS_PER_KEYCODE;
++  guint *p = keyvals;
++  gint shift;
+   guint tmp_keyval;
+ 
+-  level = (state & GDK_SHIFT_MASK) ? 1 : 0;
++  shift = (state & GDK_SHIFT_MASK) ? 1 : 0;
+ 
+-  if (group < 0 || group >= N_GROUPS)
+-    group = 0;
++  if (group == GROUP_LATIN)
++    p += KEYVALS_PER_LAYOUT;
++  else if (group == GDK_QUARTZ_OPTION_GROUP)
++    p += 2;
+ 
+-  if (!(GET_KEYVAL (hardware_keycode, group, 0) || GET_KEYVAL (hardware_keycode, group, 1)) &&
+-      (GET_KEYVAL (hardware_keycode, 0, 0) || GET_KEYVAL (hardware_keycode, 0, 1)))
+-    group = 0;
++  if (!p[0] && !p[1])
++    p = keyvals;
+ 
+-  if (!GET_KEYVAL (hardware_keycode, group, level) &&
+-      GET_KEYVAL (hardware_keycode, group, 0))
+-    level = 0;
++  /* Some keys only have a character with Shift, or none */
++  if (!p[shift] && !p[0] && p != keyvals + 2 &&
++      (keyvals[KEYVALS_PER_LAYOUT] || keyvals[KEYVALS_PER_LAYOUT + 1]))
++    p = keyvals + KEYVALS_PER_LAYOUT;
+ 
+-  tmp_keyval = GET_KEYVAL (hardware_keycode, group, level);
++  /* The level is also the one of Shift if that doesn't change the character, or
++   * if there is none with it. Shortcuts are found by the level, and the key can
++   * have another letter in the other group.
++   */
++  if (effective_group)
++    *effective_group = p == keyvals + KEYVALS_PER_LAYOUT ? GROUP_LATIN : 0;
++  if (effective_level)
++    *effective_level = (p == keyvals + 2 ? 2 : 0) + shift;
++
++  tmp_keyval = p[shift] ? p[shift] : p[0];
+ 
+   if (state & GDK_LOCK_MASK)
+     {
+@@ -701,11 +792,6 @@ translate_keysym (guint           hardware_keycode,
+         tmp_keyval = upper;
+     }
+ 
+-  if (effective_group)
+-    *effective_group = group;
+-  if (effective_level)
+-    *effective_level = level;
+-
+   return tmp_keyval;
+ }
+ 
+@@ -832,7 +918,9 @@ gdk_quartz_set_option_is_alt (gboolean left,
+   right_option_is_alt = right;
+ }
+ 
+-/* Returns the keymap group for the event, and corrects the state */
++/* Returns the group for the event, or GDK_QUARTZ_OPTION_GROUP if it is for the
++ * characters of the Option key, and corrects the state
++ */
+ gint
+ _gdk_quartz_keys_get_group (NSEvent         *event,
+                             GdkModifierType *state)
+@@ -844,7 +932,7 @@ _gdk_quartz_keys_get_group (NSEvent         *event,
+     return 0;
+ 
+   if (!option_is_configured)
+-    return 1;
++    return GDK_QUARTZ_OPTION_GROUP;
+ 
+   right = (flags & NX_DEVICERALTKEYMASK) != 0;
+   left = (flags & NX_DEVICELALTKEYMASK) != 0 || !right;
+@@ -858,7 +946,7 @@ _gdk_quartz_keys_get_group (NSEvent         *event,
+       if ([event keyCode] < NUM_KEYCODES && (p[2] || p[3]))
+         *state &= ~GDK_MOD1_MASK;
+     }
+-  return 1;
++  return GDK_QUARTZ_OPTION_GROUP;
+ }
+ 
+ /* What sort of key event is this? Returns one of
+diff --git a/gtk/gtkcellrendereraccel.c b/gtk/gtkcellrendereraccel.c
+index 03bb76a..17433ad 100644
+--- a/gtk/gtkcellrendereraccel.c
++++ b/gtk/gtkcellrendereraccel.c
+@@ -546,6 +546,54 @@ gtk_cell_editable_event_box_cell_editable_init (GtkCellEditableIface *iface)
+   iface->start_editing = gtk_cell_editable_event_box_start_editing;
+ }
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++/* With Quartz, the keymap only has the current keyboard layout and a Latin one.
++ * With the letter of the latter, a shortcut also works after switching to another
++ * layout. If the current one has that character on another key, it only works
++ * with its own.
++ */
++static void
++use_latin_keyval (GdkKeymap       *keymap,
++                  GdkEventKey     *event,
++                  guint           *keyval,
++                  GdkModifierType *consumed_modifiers)
++{
++  GdkModifierType latin_consumed_modifiers;
++  GdkKeymapKey *keys;
++  guint latin_keyval;
++  gint i, n_keys;
++
++  if (event->group != 0 ||
++      (*keyval != GDK_KEY_VoidSymbol && gdk_keyval_to_unicode (*keyval) < 0x80))
++    return;
++
++  gdk_keymap_translate_keyboard_state (keymap, event->hardware_keycode,
++                                       event->state, 1,
++                                       &latin_keyval, NULL, NULL,
++                                       &latin_consumed_modifiers);
++  if (latin_keyval <= 0x20 || latin_keyval >= 0x80)
++    return;
++
++  if (gdk_keymap_get_entries_for_keyval (keymap, latin_keyval, &keys, &n_keys))
++    {
++      gboolean found = FALSE;
++
++      /* Not with Option, or on the keypad */
++      for (i = 0; i < n_keys; i++)
++        if (keys[i].group == 0 && keys[i].level < 2 &&
++            (keys[i].keycode < 65 || keys[i].keycode > 95))
++          found = TRUE;
++
++      g_free (keys);
++      if (found)
++        return;
++    }
++
++  *keyval = latin_keyval;
++  *consumed_modifiers = latin_consumed_modifiers;
++}
++#endif
++
+ static gboolean
+ gtk_cell_editable_event_box_key_press_event (GtkWidget   *widget,
+                                              GdkEventKey *event)
+@@ -586,6 +634,11 @@ gtk_cell_editable_event_box_key_press_event (GtkWidget   *widget,
+                                            gtk_accelerator_get_default_mod_mask (),
+                                            event->group,
+                                            &keyval, NULL, NULL, &consumed_modifiers);
++
++#ifdef GDK_WINDOWING_QUARTZ
++      use_latin_keyval (gdk_keymap_get_for_display (display), event,
++                        &keyval, &consumed_modifiers);
++#endif
+     }
+ 
+   accel_key = gdk_keyval_to_lower (keyval);
+diff --git a/gtk/gtkkeyhash.c b/gtk/gtkkeyhash.c
+index 9d51618..f43e721 100644
+--- a/gtk/gtkkeyhash.c
++++ b/gtk/gtkkeyhash.c
+@@ -341,7 +341,14 @@ keyval_in_group (GdkKeymap  *keymap,
+ 
+   for (i = 0; i < entry.n_keys; i++)
+     {
+-      if (entry.keys[i].group == group)
++      if (entry.keys[i].group == group
++#ifdef GDK_WINDOWING_QUARTZ
++          /* Many layouts have all Latin letters with Option, and the keypad
++           * has the plain characters here, not just GDK_KEY_KP_* */
++          && entry.keys[i].level < 2
++          && (entry.keys[i].keycode < 65 || entry.keys[i].keycode > 95)
++#endif
++          )
+         {
+           g_free (entry.keys);
+           return TRUE;
+@@ -414,6 +421,10 @@ _gtk_key_hash_lookup (GtkKeyHash      *key_hash,
+                                                    GDK_MODIFIER_INTENT_SHIFT_GROUP);
+   if (mask & shift_group_mask)
+     group_mod_is_accel_mod = TRUE;
++#ifdef GDK_WINDOWING_QUARTZ
++  if (mask & state & shift_group_mask)
++    group = 0;
++#endif
+ 
+   gdk_keymap_map_virtual_modifiers (key_hash->keymap, &mask);
+   gdk_keymap_add_virtual_modifiers (key_hash->keymap, &state);
+@@ -472,10 +483,14 @@ _gtk_key_hash_lookup (GtkKeyHash      *key_hash,
+ 		  for (i = 0; i < entry->n_keys; i++)
+ 		    {
+                       if (entry->keys[i].keycode == hardware_keycode &&
+-                          entry->keys[i].level == level &&
+-                           /* Only match for group if it's an accel mod */
+-                          (!group_mod_is_accel_mod ||
+-                           entry->keys[i].group == effective_group))
++                          entry->keys[i].level == level
++#ifndef GDK_WINDOWING_QUARTZ
++                          /* Only match for group if it's an accel mod. With Quartz,
++                           * it selects a level, and the group is the layout */
++                          && (!group_mod_is_accel_mod ||
++                              entry->keys[i].group == effective_group)
++#endif
++                          )
+ 			{
+ 			  GTK_NOTE (KEYBINDINGS,
+ 				    g_message ("  found group = %d, level = %d",
+-- 
+2.54.0 (Apple Git-157)
+

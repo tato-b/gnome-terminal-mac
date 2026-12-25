@@ -501,35 +501,90 @@ parse_mods (const char *str)
   return f;
 }
 
-static void
-post_key (NSWindow *win, int keycode, NSEventModifierFlags flags)
+/* The tests have their own keyboard layout, see layout.m. That isn't the one that
+ * the system uses for text, so this does it in its place. Without input methods. */
+static gboolean (*set_layout) (const char *name);
+static UInt32 dead_key_state;
+
+static NSString *
+translate_key (int keycode, NSEventModifierFlags flags, UInt32 *state)
 {
-  for (int down = 1; down >= 0; down--) {
-    /* Let the system work out the characters for the current keyboard layout. */
-    CGEventRef cg = CGEventCreateKeyboardEvent (NULL, (CGKeyCode) keycode, down);
-    CGEventSetFlags (cg, (CGEventFlags) flags);
-    NSEvent *e = [NSEvent eventWithCGEvent:cg];
-    /* AppKit can't take posted events without characters */
-    NSString *chars = [e characters], *plain = [e charactersIgnoringModifiers];
-    if (![chars length] || [chars characterAtIndex:0] == 0)
-      chars = @" ";
-    if (![plain length] || [plain characterAtIndex:0] == 0)
-      plain = @" ";
-    NSEvent *k = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
-                                  location:NSZeroPoint
-                             modifierFlags:flags
-                                 timestamp:[[NSProcessInfo processInfo] systemUptime]
-                              windowNumber:[win windowNumber]
-                                   context:nil
-                                characters:chars
-               charactersIgnoringModifiers:plain
-                                 isARepeat:NO
-                                   keyCode:keycode];
-    CFRelease (cg);
-    [NSApp postEvent:k atStart:NO];
+  static TISInputSourceRef source;
+  UniChar chars[8];
+  UniCharCount n = 0;
+  UInt32 mods = 0;
+
+  if (source)
+    CFRelease (source);
+  source = TISCopyCurrentKeyboardLayoutInputSource ();
+  CFDataRef data = TISGetInputSourceProperty (source, kTISPropertyUnicodeKeyLayoutData);
+  if (flags & NSEventModifierFlagShift) mods |= shiftKey;
+  if (flags & NSEventModifierFlagOption) mods |= optionKey;
+  if (flags & NSEventModifierFlagControl) mods |= controlKey;
+  if (flags & NSEventModifierFlagCommand) mods |= cmdKey;
+  if (flags & NSEventModifierFlagCapsLock) mods |= alphaLock;
+  UCKeyTranslate ((const UCKeyboardLayout *) CFDataGetBytePtr (data), keycode, kUCKeyActionDown, mods >> 8,
+                  LMGetKbdType (), 0, state, G_N_ELEMENTS (chars), &n, chars);
+  return [NSString stringWithCharacters:chars length:n];
+}
+
+static void
+interpret_key_events (NSView <NSTextInputClient> *view, SEL sel, NSArray *events)
+{
+  for (NSEvent *e in events) {
+    NSRange none = NSMakeRange (NSNotFound, 0);
+    NSString *chars = translate_key ([e keyCode], [e modifierFlags], &dead_key_state);
+    if (dead_key_state) {
+      /* The accent, until the next key */
+      UInt32 state = dead_key_state;
+      [view setMarkedText:translate_key (kVK_Space, 0, &state) selectedRange:NSMakeRange (1, 0) replacementRange:none];
+    } else if (![chars length] || [chars characterAtIndex:0] < 0x20 || [chars characterAtIndex:0] == 0x7f)
+      [view doCommandBySelector:@selector (noop:)];
+    else
+      [view insertText:chars replacementRange:none];
   }
 }
 
+static NSEvent *
+key_event (NSWindow *win, int keycode, NSEventModifierFlags flags, gboolean down)
+{
+  UInt32 state = 0, plain_state = 0;
+  NSString *chars, *plain;
+  CGEventRef cg = CGEventCreateKeyboardEvent (NULL, (CGKeyCode) keycode, down);
+  CGEventSetFlags (cg, (CGEventFlags) flags);
+  NSEvent *e = [NSEvent eventWithCGEvent:cg];
+  chars = [e characters];
+  plain = [e charactersIgnoringModifiers];
+  /* The layout doesn't matter for the others, like the arrow keys */
+  if (set_layout && keycode < 51) {
+    chars = translate_key (keycode, flags, &state);
+    plain = translate_key (keycode, flags & NSEventModifierFlagShift, &plain_state);
+  }
+  /* AppKit can't take posted events without characters */
+  if (![chars length] || [chars characterAtIndex:0] == 0)
+    chars = @" ";
+  if (![plain length] || [plain characterAtIndex:0] == 0)
+    plain = @" ";
+  NSEvent *k = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                                location:NSZeroPoint
+                           modifierFlags:flags
+                               timestamp:[[NSProcessInfo processInfo] systemUptime]
+                            windowNumber:[win windowNumber]
+                                 context:nil
+                              characters:chars
+             charactersIgnoringModifiers:plain
+                               isARepeat:NO
+                                 keyCode:keycode];
+  CFRelease (cg);
+  return k;
+}
+
+static void
+post_key (NSWindow *win, int keycode, NSEventModifierFlags flags)
+{
+  for (int down = 1; down >= 0; down--)
+    [NSApp postEvent:key_event (win, keycode, flags, down) atStart:NO];
+}
 static const char us_plain[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
 static const char us_shift[] = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>\t ~";
 
@@ -543,17 +598,6 @@ type_text (NSWindow *win, const char *text)
       if (us_plain[k] == *text) { post_key (win, k, 0); break; }
       if (us_shift[k] == *text) { post_key (win, k, NSEventModifierFlagShift | 0x2); break; }
     }
-}
-
-/* The keyboard layout is that of whoever uses the computer, who can change it at any time */
-static gboolean
-layout_is_latin (void)
-{
-  CGEventRef cg = CGEventCreateKeyboardEvent (NULL, 0, TRUE);
-  CGEventSetFlags (cg, 0);
-  gboolean latin = [[[NSEvent eventWithCGEvent:cg] characters] isEqualToString:@"a"];
-  CFRelease (cg);
-  return latin;
 }
 
 static gboolean
@@ -992,13 +1036,19 @@ run_command (const char *line)
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "type") && argc == 3) {
     NEED_TOP;
-    FeedChildFunc f = (FeedChildFunc) dlsym (RTLD_DEFAULT, "vte_terminal_feed_child");
-    GtkWidget *t = terminal_of (top);
-    if (f && t && gtk_window_get_focus (GTK_WINDOW (top)) == t && !layout_is_latin ())
-      f (t, argv[2], -1);
-    else
-      type_text (native_window (top), argv[2]);
+    type_text (native_window (top), argv[2]);
     g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "keyof") && argc == 2) {
+    /* The key that has this letter, or that one on a U.S. keyboard */
+    for (int i = 0; i < 2; i++)
+      for (int k = 0; k < 51 && !out->len; k++) {
+        UInt32 state = 0;
+        if (k != 10 && (i ? us_plain[k] == argv[1][0] :
+                        [translate_key (k, 0, &state) isEqualToString:@(argv[1])]))
+          g_string_append_printf (out, "%d", k);
+      }
+  } else if (!strcmp (c, "layout") && argc == 2) {
+    g_string_append (out, set_layout && set_layout (argv[1]) ? "OK\n" : "ERR\n");
   } else if (!strcmp (c, "mouse") && argc >= 6) {
     NEED_TOP;
     gboolean ok = post_mouse (top, argv[2], atoi (argv[3]), g_ascii_strtod (argv[4], NULL),
@@ -1126,6 +1176,10 @@ gtk_module_init (int *argc, char ***argv)
                                                      forName:NSArgumentDomain];
   if (g_strcmp0 (g_getenv ("GT_TEST_FOREGROUND"), "1") != 0)
     start_background_mode ();
+  if (g_getenv ("GT_TEST_LAYOUT"))
+    set_layout = dlsym (RTLD_DEFAULT, "gt_test_set_layout");
+  if (set_layout)
+    replace (NSClassFromString (@"GdkQuartzView"), @selector (interpretKeyEvents:), (IMP) interpret_key_events);
 
   NSSetUncaughtExceptionHandler (exception_handler);
 

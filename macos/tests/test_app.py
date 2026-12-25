@@ -1563,6 +1563,159 @@ def shortcut_settings():
     wait(lambda: ntabs() == 2, 'the new one works')
 
 
+@test
+def keyboard_layouts_table():
+    """Shortcuts and control characters with all keys and keyboard layouts"""
+    env = {k: v for k, v in os.environ.items() if k != 'GTK_MODULES'}
+    env |= {'DYLD_INSERT_LIBRARIES': os.environ['GT_TEST_LAYOUT_LIB'], 'GTK_THEME': 'Adwaita'}
+    r = subprocess.run([f'{T}/keys', '-v'], env=env, capture_output=True, text=True, errors='replace')
+    check(r.returncode == 0, '\n'.join(r.stdout.splitlines()[-20:]) + r.stderr[-1000:])
+
+
+# What a key types without and with Shift
+LAYOUTS = {
+    'Georgian-QWERTY': ('v', 'ვ', 't', 'თ'), 'Russian': ('v', 'м', 'v', 'М'), 'Greek': ('v', 'ω', 'v', 'Ω'),
+    'Hebrew': ('v', 'ה', None, None), 'Arabic': ('v', 'د', None, None), 'French': ('a', 'a', 'a', 'A'),
+    'German': ('z', 'z', 'z', 'Z'), 'Dvorak': ('v', 'v', 'v', 'V'), '2SetHangul': ('v', 'ㅍ', 'q', 'ㅃ'),
+}
+
+
+@test
+def keyboard_layouts():
+    """Shortcuts, control characters and typing with other keyboard layouts"""
+    reset()
+    gsettings('set', SCHEMA, 'mnemonics-enabled', 'true')
+    menu('View', 'Show Menubar')
+    for name, (plain_key, plain, shift_key, shifted) in LAYOUTS.items():
+        layout('US')
+        run('clear; echo "copy me"', '^copy me$')
+        t = terminal()
+        t.click(clicks=2, dx=30, dy=20 * text().split('\n').index('copy me') + 10)
+        layout(name)
+        letter_key('ctrl+shift+c')
+        wait(lambda: ctl('clip') == 'copy', f'{name}: Ctrl+Shift+C')
+        ctl('clipset', f'echo pasted-{name}')
+        letter_key('ctrl+shift+v')
+        letter_key('ctrl+m')
+        wait(lambda: re.search(f'^pasted-{name}$', text(), re.M), f'{name}: Ctrl+Shift+V, Ctrl+M')
+        ctl('clipset', f'echo again-{name}')
+        letter_key('cmd+v')
+        key('Return')
+        wait(lambda: re.search(f'^again-{name}$', text(), re.M), f'{name}: Command-V')
+
+        # Tabs, and a mnemonic
+        letter_key('ctrl+shift+t')
+        wait(lambda: ntabs() == 2, f'{name}: Ctrl+Shift+T')
+        letter_key('ctrl+shift+w')
+        wait(lambda: ntabs() == 1, f'{name}: Ctrl+Shift+W')
+        letter_key('alt+f')
+        wait(lambda: menus(), f'{name}: Alt+F')
+        key('Escape', menus()[0]['n'])
+        wait(lambda: not menus(), f'{name}: menu closed')
+
+        # Control characters
+        layout('US')
+        letters = 'acdzrlewhjkup'
+        run(f'clear; stty raw -echo; dd bs=1 count={len(letters) + 1} 2>/dev/null | cat -v; stty sane')
+        time.sleep(0.5)
+        layout(name)
+        for c in letters:
+            letter_key(f'ctrl+{c}')
+        key('ctrl+space')
+        control = ''.join(f'^{c}' for c in letters.upper()).replace('^J', r'\s*') + '^@'
+        control = re.escape(control).replace(re.escape(r'\s*'), r'\s*')
+        wait(lambda: re.search(control, text()), f'{name}: control characters {text()!r}')
+
+        # Text
+        letter_key('ctrl+c')
+        letter_key('ctrl+l')
+        time.sleep(0.2)
+        letter_key(plain_key)
+        if shift_key:
+            letter_key(f'shift+{shift_key}')
+        wait(lambda: re.search(rf'\$ {plain}{shifted or ""}$', text(), re.M), f'{name}: typing {text()!r}')
+        letter_key('ctrl+u')
+
+        # In a text field
+        letter_key('ctrl+shift+f')
+        entry = wait(lambda: next((w for t in windows() for w in widgets(t['n']) if w.type == 'GtkSearchEntry'), None),
+                     f'{name}: Ctrl+Shift+F')
+        ctl('clipset', 'field')
+        letter_key('ctrl+v', entry.top)
+        letter_key('cmd+v', entry.top)
+
+        def content():
+            return next(w.text for w in widgets(entry.top) if w.type == 'GtkSearchEntry')
+        wait(lambda: content() == 'fieldfield', f'{name}: Ctrl+V in a text field: {content()}')
+        letter_key('cmd+a', entry.top)
+        letter_key('ctrl+x', entry.top)
+        wait(lambda: not content() and ctl('clip') == 'fieldfield', f'{name}: Command-A, Ctrl+X in a text field')
+        key('Escape', entry.top)
+        time.sleep(0.4)
+
+
+@test
+def keyboard_layout_symbols():
+    """Symbols that need Shift or Option, and dead keys"""
+    reset()
+
+    def scale():
+        return float(ctl('get', active(), 'font-scale'))
+
+    # + has a key of its own on German keyboards, and needs Shift on French ones
+    for name, plus in ('German', ('-', 30)), ('French', ('shift', 44)), ('Russian', ('shift', 24)):
+        layout(name)
+        ctl('key', active(), '+'.join(m for m in ('ctrl', plus[0]) if m != '-'), plus[1])
+        wait(lambda: scale() > 1, f'{name}: Ctrl++')
+        ctl('key', active(), 'ctrl', {'German': 44, 'French': 24, 'Russian': 27}[name])
+        wait(lambda: scale() == 1, f'{name}: Ctrl+-')
+    layout('US')
+    gsettings('set', SCHEMA, 'macos-option-as-alt', "'left'")
+    time.sleep(0.5)
+    run('clear; stty raw -echo; dd bs=1 count=6 2>/dev/null | cat -v; stty sane')
+    time.sleep(0.5)
+    # [ \ ] with Option, and with Ctrl; then é with a dead key
+    layout('German')
+    ctl('key', active(), 'ctrl+ralt', 23)
+    ctl('key', active(), 'ctrl+ralt', 22)
+    ctl('key', active(), 'ralt', 23)
+    ctl('key', active(), 'alt', 0)
+    ctl('key', active(), 'ctrl', 6)
+    wait(lambda: '^[^][^[a' in text(), f'German: {text()!r}')
+    letter_key('ctrl+c')
+    letter_key('ctrl+l')
+    time.sleep(0.2)
+    ctl('key', active(), '-', 24)
+    key('e')
+    wait(lambda: re.search(r'\$ é$', text(), re.M), f'dead key: {text()!r}')
+    letter_key('ctrl+u')
+
+
+@test
+def record_shortcut():
+    """A shortcut that is set in Preferences with a layout works with all others"""
+    reset()
+    open_prefs()
+    pfind(type='GtkLabel', text='Shortcuts').click()
+    wait(lambda: pfind(id='disable-shortcuts-checkbutton'), 'shortcuts page')
+    tree = pfind(id='accelerators-treeview')
+    layout('Georgian-QWERTY', prefs)
+    # New Tab. Without Shift, its key has another character, and with it none
+    tree.click(dx=250, dy=61)  # selects it
+    time.sleep(0.8)
+    tree.click(dx=250, dy=61)
+    time.sleep(0.5)
+    letter_key('ctrl+shift+b', 0, prefs)
+    wait(lambda: re.search(r'new-tab=.<(Primary|Control|Shift)><(Primary|Control|Shift)>b', settings(), re.I),
+         f'saved: {settings()}')
+    prefs('winshot', 0, f'{T}/shots/record.png')
+    for i, name in enumerate(('Georgian-QWERTY', 'US', 'Russian', 'French', 'Dvorak')):
+        layout(name)
+        letter_key('ctrl+shift+t')
+        letter_key('ctrl+shift+b')
+        wait(lambda: ntabs() == i + 2, f'{name}: new tab')
+
+
 def registered_apps():
     """The apps with our ID that macOS knows"""
     out = subprocess.run(['/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework'

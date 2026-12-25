@@ -107,7 +107,7 @@ Tested:
 | Bell | adapted | no | The macOS alert sound |
 | Input methods, dead keys, emoji picker | adapted | no | Through macOS |
 | Option key as Alt | adapted | auto | New setting: both, left, right or none. With "none", Option types special characters |
-| Shortcuts with non-Latin keyboard layouts | works | auto | Tried with Russian; needed a GTK patch |
+| Shortcuts and control keys with all keyboard layouts | works | auto | All layouts that come with macOS. The letter counts that the layout has; if it has no Latin letters, it is the one of the key on the last Latin layout, like on Ubuntu. As there, Alt with a non-Latin letter sends Escape and that letter. Different: a shortcut that is set with a non-Latin layout is saved with the Latin letter, so that it works with all of them. Not tried with input methods |
 | Proxy environment variables | adapted | no | From the macOS network settings |
 | SIXEL images | off upstream | – | VTE 0.84 no longer contains it; upstream hides the option |
 | Save contents, Export, Print | off upstream | – | Only compiled into development versions |
@@ -219,6 +219,7 @@ whose checksums are in `macos/deps.sh`.
 | gtk 0009 | Resizing at the edges, from an invisible border around the window that is as wide as on Ubuntu, in steps of character cells |
 | gtk 0010 | Work area from the application; windows that something else maximized count as maximized |
 | gtk 0011 | Focus for the window that the user clicks or picks in a window switcher. It could be in front without the focus, with a hollow cursor |
+| gtk 0012 | Shortcuts and control keys with all keyboard layouts. Those with Shift did nothing on keys that have the same character with and without it, and some control keys sent the wrong character |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
 | vte 0003 | Fast programs lost output that they wrote within milliseconds, and saw a wrong size of the terminal |
@@ -274,8 +275,11 @@ click on windows of other apps. They are skipped if somebody used the mouse or t
 if the terminal that runs it may not control the computer (System Settings > Privacy &
 Security > Accessibility), or with `GT_TEST_POINTER=0`.
 
-Keys are sent with the current keyboard layout. If that isn't a Latin one, commands go to
-the shell directly, but some tests, like `clipboard`, still need a Latin layout.
+The tests don't depend on the current keyboard layout, and don't change it. The app gets
+another one from `macos/tests/layout.m`: U.S., or the one in `GT_TEST_LAYOUT`, like
+`Greek`. Text then doesn't go through the text input of macOS, unless `GT_TEST_LAYOUT` is
+empty. `macos/tests/keys.m` is for `keyboard_layouts_table`: it presses all keys with all layouts,
+without a window.
 
 `fullscreen` only runs when asked for, because the screen switches to another space.
 

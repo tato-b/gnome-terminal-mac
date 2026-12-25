@@ -115,6 +115,8 @@ def pick(item, program='gnome-terminal-server'):
 
 
 def gt(*args, cwd=HOME, ok=True, **kw):
+    # System programs, like python3, don't pass this on
+    kw.setdefault('env', os.environ | {'DYLD_INSERT_LIBRARIES': os.environ['GT_TEST_LAYOUT_LIB']})
     # Not pipes: the server inherits them in test instances
     with open(f'{T}/out', 'w+') as out, open(f'{T}/err', 'w+') as err:
         r = subprocess.run([CLIENT, *args], cwd=cwd, stdout=out, stderr=err, timeout=30, **kw)
@@ -210,6 +212,18 @@ def key(spec, n=None, p=ctl):
     *mods, name = spec.split('+') if spec != '+' else ['+']
     p('key', active() if n is None else n, '+'.join(mods) or '-', KEYS[name])
     time.sleep(0.08)
+
+
+def letter_key(spec, n=None, p=ctl):
+    """Like key(), but with the key that has the letter in the current layout"""
+    mods, _, char = spec.rpartition('+')
+    p('key', active() if n is None else n, mods or '-', p('keyof', char))
+    time.sleep(0.08)
+
+
+def layout(name, p=ctl):
+    """Another keyboard layout, only for the test instance"""
+    check(p('layout', name) == 'OK\n', f'keyboard layout {name}')
 
 
 def active():

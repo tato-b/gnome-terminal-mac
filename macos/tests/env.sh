@@ -28,6 +28,22 @@ if [ ! -f "$pointer" ] || [ "$here/tests/pointer.m" -nt "$pointer" ]; then
   cc -o "$pointer" "$here/tests/pointer.m" -fobjc-arc -Wall -framework Cocoa || return 1
 fi
 
+# The tests have a keyboard layout of their own. An empty GT_TEST_LAYOUT is the
+# one that is in use.
+export GT_TEST_LAYOUT=${GT_TEST_LAYOUT-US}
+[ -n "$GT_TEST_LAYOUT" ] || unset GT_TEST_LAYOUT
+export GT_TEST_LAYOUT_LIB=$T/layout.dylib
+if [ ! -f "$GT_TEST_LAYOUT_LIB" ] || [ "$here/tests/layout.m" -nt "$GT_TEST_LAYOUT_LIB" ]; then
+  cc -dynamiclib -o "$GT_TEST_LAYOUT_LIB" "$here/tests/layout.m" -fobjc-arc -Wall \
+    -framework Foundation -framework Carbon || return 1
+fi
+
+keys=$T/keys
+if [ ! -f "$keys" ] || [ "$here/tests/keys.m" -nt "$keys" ]; then
+  cc -o "$keys" "$here/tests/keys.m" -Wall -Wno-deprecated-declarations \
+    $(pkg-config --cflags --libs gtk+-3.0 vte-2.91) -framework Cocoa -framework Carbon || return 1
+fi
+
 # The socket path must be short
 export GNOME_TERMINAL_MACOS_RUNTIME_DIR=${GT_TEST_RUN:-$T/run}
 export GT_TEST_SOCKET_DIR=$GNOME_TERMINAL_MACOS_RUNTIME_DIR
@@ -39,6 +55,6 @@ export GNOME_TERMINAL_MACOS_RECTANGLE_SETTINGS=${GT_TEST_RECTANGLE-$T/rectangle.
 # The shells in the tests are the real ones, keep their history clean
 export HISTFILE=/dev/null
 
-gtt() { "$APP/Contents/MacOS/gnome-terminal" "$@"; }
+gtt() { DYLD_INSERT_LIBRARIES=$GT_TEST_LAYOUT_LIB "$APP/Contents/MacOS/gnome-terminal" "$@"; }
 ctl() { python3 "$here/tests/ctl.py" "$@"; }
 unset XDG_DATA_DIRS
