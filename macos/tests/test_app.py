@@ -66,6 +66,7 @@ def drag_edges(n, frame, step, inner=(0,), outer=(1, 10)):
 @test
 def resize_edges():
     """The window can be resized at its edges and corners, with the real pointer"""
+    needs_pointer()
     # In the foreground, the background mode replaces the position of the pointer
     os.environ['GT_TEST_FOREGROUND'] = '1'
     try:
@@ -580,6 +581,7 @@ def tabs_tear_off():
 @test
 def tabs_real_pointer():
     """Rounded tabs are moved, detached and moved to another window with the real pointer"""
+    needs_pointer()
     os.environ['GT_TEST_FOREGROUND'] = '1'
     try:
         n = named_tabs('one', 'two', 'three')
@@ -1890,6 +1892,240 @@ def dialogs():
     header = find(popover['n'], type='GtkHeaderBar')
     check(header and header.h > 30, 'header bar')
     ctl('winshot', popover['n'], f'{T}/shots/find.png')
+
+
+@test
+def focus_switching():
+    """The window that is switched to gets the focus, however that happens"""
+    reset()
+    log = {}
+    focused = 'key=1 gdk=1 active=1 toplevel=1 widget=1 normal=1'
+
+    def report(n):
+        """Leaves only the cursor on the screen, and writes down what the program gets"""
+        log[n] = f'{T}/focus-{len(log)}'
+        open(log[n], 'w').close()
+        feed(f"stty -echo -icanon; printf '\\\\033[?1004h\\\\033[2J\\\\033[5;10H'; exec cat > {log[n]}\n", n)
+        time.sleep(0.6)
+
+    def cursor(n):
+        """solid, hollow or off"""
+        f = f'{T}/shots/cursor.png'
+        t = terminal(n)
+        ctl('winshot', n, f, t.x + 60, t.y + 60, 80, 60)
+        p = Picture(f)
+        dots = {(x, y) for y in range(p.h) for x in range(p.w) if not near(p[x, y][:3], p[0, 0][:3], 40)}
+        if not dots:
+            return 'off'
+        xs, ys = [d[0] for d in dots], [d[1] for d in dots]
+        return 'solid' if ((min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2) in dots else 'hollow'
+
+    def seen(n, seconds=1.5):
+        res, start = set(), time.time()
+        while time.time() - start < seconds:
+            res.add(cursor(n))
+        return res
+
+    def got(n):
+        with open(log[n], 'rb') as f:
+            return f.read()
+
+    def switch(how, n, pointer=None, away=0, look=False):
+        what = f'{how} to {n}, pointer {pointer}, after {away} s'
+        if pointer:
+            ctl('mouse', pointer[0], 'move', 1, pointer[1], pointer[2])
+            time.sleep(0.05)
+        before = got(n)
+        ctl('switchaway')
+        time.sleep(away)
+        if look:
+            check(all(ctl('focusstate', o).strip() == focused.replace('1', '0') for o in log), 'nothing has the focus')
+            check(seen(n, 0.8) == {'hollow'}, f'{what}: hollow while away')
+        if how != 'makekey':
+            ctl('switchaway', 'click')
+        if how == 'click':
+            ctl('mouse', n, 'down', 1, 200, 200)
+            ctl('mouse', n, 'up', 1, 200, 200)
+        else:
+            ctl(how, n)
+        time.sleep(0.15)
+        states = {o: ctl('focusstate', o).strip() for o in log}
+        check(all(states[o] == (focused if o == n else focused.replace('1', '0')) for o in log), f'{what}: {states}')
+        wait(lambda: got(n)[len(before):].endswith(b'\033[I'), f'{what}: the program is told', 2)
+        check(b'\033[I\033[I' not in got(n), f'{what}: told once')
+        if look:
+            check(seen(n) == {'solid', 'off'}, f'{what}: blinks')
+
+    def everywhere(ns, times=2):
+        for n in ns:
+            for m in ns:
+                f = frame(m)
+                places = [(m, f[2] / 2, 20), (m, f[2] / 2, f[3] / 2), (m, f[2] / 2, 2)]
+                for place in places + ([(m, -80, -80)] if m == n else []):
+                    for i in range(times):
+                        switch('makekeypress', n, place, (0, 0.1)[i % 2])
+            for how in 'makekey', 'click', 'click':
+                switch(how, n, None, 0.1)
+
+    first = active()
+    report(first)
+    middle = (first, frame(first)[2] / 2, frame(first)[3] / 2)
+    for how in 'makekey', 'makekeypress', 'click':
+        switch(how, first, middle, 0.2, True)
+    everywhere([first], 4)
+
+    gt('--window')
+    wait(lambda: len(terms()) == 2, 'second window')
+    second = [w['n'] for w in terms() if w['n'] != first][0]
+    wait(lambda: text(second).strip(), 'prompt')
+    ctl('frame', first, 40, 300, 560, 380)
+    ctl('frame', second, 700, 300, 560, 380)
+    time.sleep(0.5)
+    report(second)
+    middle = (first, 280, 200)
+    switch('makekeypress', second, middle, 0.2, True)
+    everywhere([first, second])
+
+    # With a menu open, and with the pointer above a tab
+    terminal(first).click(button=3, dx=200, dy=200)
+    wait(lambda: menus(), 'menu')
+    time.sleep(0.5)
+    switch('makekeypress', second, middle, 0.2)
+    if menus():
+        ctl('key', menus()[0]['n'], '-', KEYS['Escape'])
+    wait(lambda: not menus(), 'menu closed')
+    switch('makekeypress', first, middle, 0.1)
+    key('ctrl+shift+t', first)
+    wait(lambda: ntabs(first) == 2, 'second tab')
+    wait(lambda: text(first).strip(), 'prompt')
+    report(first)
+    switch('makekeypress', first, (first, 100, 60), 0.2, True)
+    everywhere([first, second], 1)
+
+    # Minimized and back
+    key('cmd+m', first)
+    wait(lambda: [w for w in terms() if w['n'] == first][0]['mini'], 'minimized')
+    ctl('unminimize', first)
+    wait(lambda: not [w for w in terms() if w['n'] == first][0]['mini'], 'back')
+    time.sleep(0.5)
+    switch('makekeypress', first, (second, 280, 200), 0.1, True)
+    before = got(first)
+    ctl('key', first, '-', 18)
+    wait(lambda: got(first) == before + b'1', 'a key')
+
+
+@test
+def first_click():
+    """A click that gives a window the focus also does what it is for, but only once"""
+    reset()
+    n = active()
+
+    def away():
+        ctl('switchaway', 'click')
+        time.sleep(0.1)
+        check('key=0' in ctl('focusstate', n), 'without the focus')
+
+    def click(x, y, clicks=1):
+        ctl('mouse', n, 'move', 1, x, y)
+        time.sleep(0.3)
+        away()
+        for c in range(1, clicks + 1):
+            ctl('mouse', n, 'down', 1, x, y, '-', c)
+            ctl('mouse', n, 'up', 1, x, y, '-', c)
+        done()
+
+    def drag(start, end, focus=False):
+        ctl('mouse', n, 'move', 1, *start)
+        time.sleep(0.3)
+        if not focus:
+            away()
+        ctl('mouse', n, 'down', 1, *start)
+        drag_to(n, start, end)
+        ctl('mouse', n, 'up', 1, *end)
+        done()
+
+    def done():
+        time.sleep(0.8)
+        check('key=1' in ctl('focusstate', n), 'with the focus')
+
+    def middle(w):
+        return w.x + w.w // 2, w.y + w.h // 2
+
+    # Selecting. A second press at the same place would select the whole word
+    run('clear; echo one-two_three', '^one-two')
+    t = terminal()
+    i = text().split('\n').index('one-two_three')
+    cell, y = t.w / 80, t.y + i * 20 + 10
+    ctl('clipset', 'nothing')
+    drag((t.x + 4, y), (round(t.x + 6.8 * cell), y))
+    key('ctrl+shift+c')
+    wait(lambda: ctl('clip') == 'one-two', f'selected: {ctl("clip")}')
+
+    # Programs get it once
+    log = f'{T}/clicks'
+    feed(f"stty -echo -icanon; printf '\\\\033[?1000h\\\\033[?1006h'; cat > {log}\n")
+    time.sleep(0.6)
+    for clicks in 1, 2:
+        click(t.x + round(4.5 * cell), t.y + 50, clicks)
+        with open(log, 'rb') as f:
+            got = f.read()
+        check(got == b'\033[<0;5;3M\033[<0;5;3m' * (2 * clicks - 1), f'{clicks} clicks: {got}')
+    key('ctrl+c')
+    feed("stty sane; printf '\\\\033[?1000l\\\\033[?1006l'\n")
+    time.sleep(0.3)
+
+    # The header bar
+    header = find(n, type='TerminalHeaderbar')
+    x, y = header.x + header.w // 3, header.y + header.h // 2
+    for zoomed in True, False:
+        click(*middle(title_buttons()['maximize']))
+        check(terms()[0]['zoomed'] == zoomed, f'button, zoomed: {zoomed}')
+    for zoomed in True, False:
+        click(x, y, 2)
+        check(terms()[0]['zoomed'] == zoomed, f'double click, zoomed: {zoomed}')
+    # Where a drag ends is compared with the same one in a window that has the focus
+    def place():
+        ctl('frame', n, 200, 100, 700, 420)
+        time.sleep(0.4)
+        return frame(n)
+
+    old = place()
+    click(x, y)
+    check(frame(n) == old, 'a click moves nothing')
+    w, h = old[2:]
+    for what, start, end in (('moved', (200, y), (204, y + 3)), ('right edge', (w - 1, 200), (w + 79, 200)),
+                             ('bottom edge', (300, h - 1), (300, h + 59)), ('corner', (w - 1, h - 1), (w + 59, h + 59))):
+        ends = []
+        for focus in True, False:
+            place()
+            drag(start, end, focus)
+            ends.append(frame(n))
+        check(ends[0] == ends[1] != old, f'{what}: {old} {ends}')
+    place()
+
+    # Buttons and tabs
+    for count in 2, 3:
+        click(*middle(find(n, type='GtkButton', tip='New Tab') or min(
+            (w for w in widgets() if w.type == 'GtkButton' and w.y < 47), key=lambda w: w.x)))
+        check(ntabs(n) == count, f'{count} tabs: {ntabs(n)}')
+    names = 'one', 'two', 'three'
+    for i, name in enumerate(names):
+        key(f'alt+{i + 1}')
+        time.sleep(0.2)
+        name_tab(name)
+    time.sleep(0.4)
+    t = tabs(n)[0]
+    click(*middle(t))
+    check(terms()[0]['title'] == 'one' and tab_names(n) == list(names),
+          f'tab selected: {terms()[0]["title"]}, {tab_names(n)}')
+    t = tabs(n)[0]
+    drag((t.x + 40, t.y + t.h // 2), (t.x + 40 + round(t.w * 1.1), t.y + t.h // 2))
+    check(tab_names(n) == ['two', 'one', 'three'], f'tab moved: {tab_names(n)}')
+    check(len(terms()) == 1, 'nothing else opened')
+
+    # A menu button opens its menu, and it stays
+    click(*middle(find(n, id='menubutton')))
+    check(any(l.text == 'New Window' for w in windows() for l in widgets(w['n'])), 'menu open')
 
 
 # Not run by default, as it switches the space on the screen

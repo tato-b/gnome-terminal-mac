@@ -383,10 +383,15 @@ def set_rectangle(**settings):
     time.sleep(0.6)
 
 
-def pointer(n, *commands):
-    """Uses the real pointer or accessibility, see pointer.m. Only if the user doesn't."""
+def needs_pointer():
+    """Before a window comes to the front for it"""
     if os.environ.get('GT_TEST_POINTER') == '0':
         raise Skipped('without the pointer')
+
+
+def pointer(n, *commands):
+    """Uses the real pointer or accessibility, see pointer.m. Only if the user doesn't."""
+    needs_pointer()
     r = subprocess.run([f'{T}/pointer', str(n), *commands], capture_output=True, text=True)
     if r.returncode in (2, 3):
         raise Skipped('no permission to move the pointer' if r.returncode == 2 else r.stdout.splitlines()[-1])

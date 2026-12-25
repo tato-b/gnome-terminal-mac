@@ -183,12 +183,16 @@ shot_cairo (GtkWidget *top, const char *file)
 
 /* What the window server has for this window; a process may read its own windows. */
 static gboolean
-shot_native (GtkWidget *top, const char *file)
+shot_native (GtkWidget *top, const char *file, CGRect part)
 {
   WindowImageFunc f = (WindowImageFunc) dlsym (RTLD_DEFAULT, "CGWindowListCreateImage");
   if (!f)
     return FALSE;
-  CGImageRef img = f (CGRectNull, 1 << 3 /* including window */,
+  if (!CGRectIsNull (part)) {
+    NSRect r = [native_window (top) frame];
+    part = CGRectOffset (part, NSMinX (r), NSMaxY ([[NSScreen screens][0] frame]) - NSMaxY (r));
+  }
+  CGImageRef img = f (part, 1 << 3 /* including window */,
                       (uint32_t) [native_window (top) windowNumber], 0);
   if (!img)
     return FALSE;
@@ -304,7 +308,17 @@ bg_order (NSWindow *self, SEL cmd, NSWindowOrderingMode mode, NSInteger relative
 
 static void bg_order_front (NSWindow *self, SEL cmd, id sender) { [self orderWindow:NSWindowBelow relativeTo:0]; }
 static void bg_order_regardless (NSWindow *self, SEL cmd) { [self orderWindow:NSWindowBelow relativeTo:0]; }
-static void bg_make_key (NSWindow *self, SEL cmd) { if ([self canBecomeKeyWindow]) set_fake_key (self); }
+/* After it activated the app for a certain window, macOS waits for a click */
+static BOOL needs_click;
+static void bg_make_key (NSWindow *self, SEL cmd) { if (!needs_click && [self canBecomeKeyWindow]) set_fake_key (self); }
+/* What a click calls */
+static BOOL
+bg_change_key (NSWindow *self, SEL cmd, BOOL limited)
+{
+  needs_click = NO;
+  bg_make_key (self, cmd);
+  return self == fake_key;
+}
 static void
 bg_make_key_front (NSWindow *self, SEL cmd, id sender)
 {
@@ -440,6 +454,7 @@ start_background_mode (void)
   replace (win, @selector (orderFrontRegardless), (IMP) bg_order_regardless);
   replace (win, @selector (makeKeyWindow), (IMP) bg_make_key);
   replace (win, @selector (makeKeyAndOrderFront:), (IMP) bg_make_key_front);
+  replace (win, NSSelectorFromString (@"_changeKeyAndMainLimitedOK:"), (IMP) bg_change_key);
   replace (win, @selector (isKeyWindow), (IMP) bg_is_key);
   replace (win, @selector (isMainWindow), (IMP) bg_is_key);
   replace (app, @selector (keyWindow), (IMP) bg_key_window);
@@ -528,6 +543,17 @@ type_text (NSWindow *win, const char *text)
       if (us_plain[k] == *text) { post_key (win, k, 0); break; }
       if (us_shift[k] == *text) { post_key (win, k, NSEventModifierFlagShift | 0x2); break; }
     }
+}
+
+/* The keyboard layout is that of whoever uses the computer, who can change it at any time */
+static gboolean
+layout_is_latin (void)
+{
+  CGEventRef cg = CGEventCreateKeyboardEvent (NULL, 0, TRUE);
+  CGEventSetFlags (cg, 0);
+  gboolean latin = [[[NSEvent eventWithCGEvent:cg] characters] isEqualToString:@"a"];
+  CFRelease (cg);
+  return latin;
 }
 
 static gboolean
@@ -867,9 +893,11 @@ run_command (const char *line)
     [NSGraphicsContext restoreGraphicsState];
     g_string_append (out, [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
                             writeToFile:@(argv[3]) atomically:YES] ? "OK\n" : "ERR\n");
-  } else if (!strcmp (c, "winshot") && argc == 3) {
+  } else if (!strcmp (c, "winshot") && (argc == 3 || argc == 7)) {
+    /* With its shadow, or only a part of it */
     NEED_TOP;
-    g_string_append (out, shot_native (top, argv[2]) ? "OK\n" : "ERR\n");
+    CGRect part = argc == 3 ? CGRectNull : CGRectMake (atof (argv[3]), atof (argv[4]), atof (argv[5]), atof (argv[6]));
+    g_string_append (out, shot_native (top, argv[2], part) ? "OK\n" : "ERR\n");
   } else if (!strcmp (c, "film") && (argc == 3 || argc == 7)) {
     film (argv[1], g_ascii_strtod (argv[2], NULL),
           argc == 3 ? CGRectNull : CGRectMake (atoi (argv[3]), atoi (argv[4]), atoi (argv[5]), atoi (argv[6])));
@@ -936,8 +964,26 @@ run_command (const char *line)
       if ([w isMiniaturized])
         [w deminiaturize:nil];
     g_string_append (out, "OK\n");
+  } else if (!strcmp (c, "focusstate")) {
+    /* What each layer thinks about the focus of a window. They must agree */
+    NEED_TOP;
+    GtkWidget *f = gtk_window_get_focus (GTK_WINDOW (top));
+    g_string_append_printf (out, "key=%d gdk=%d active=%d toplevel=%d widget=%d normal=%d\n",
+                            (int) [native_window (top) isKeyWindow],
+                            (gdk_window_get_state (gtk_widget_get_window (top)) & GDK_WINDOW_STATE_FOCUSED) != 0,
+                            gtk_window_is_active (GTK_WINDOW (top)),
+                            gtk_window_has_toplevel_focus (GTK_WINDOW (top)),
+                            f && gtk_widget_has_focus (f),
+                            !(gtk_widget_get_state_flags (top) & GTK_STATE_FLAG_BACKDROP));
+  } else if (!strcmp (c, "switchaway")) {
+    /* As when the user switches to another app, and with an argument, back to a
+     * certain window */
+    set_fake_key (nil);
+    needs_click = argc > 1;
+    g_string_append (out, "OK\n");
   } else if (!strcmp (c, "makekey")) {
     NEED_TOP;
+    needs_click = NO;
     [native_window (top) makeKeyWindow];
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "key") && argc == 4) {
@@ -946,7 +992,12 @@ run_command (const char *line)
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "type") && argc == 3) {
     NEED_TOP;
-    type_text (native_window (top), argv[2]);
+    FeedChildFunc f = (FeedChildFunc) dlsym (RTLD_DEFAULT, "vte_terminal_feed_child");
+    GtkWidget *t = terminal_of (top);
+    if (f && t && gtk_window_get_focus (GTK_WINDOW (top)) == t && !layout_is_latin ())
+      f (t, argv[2], -1);
+    else
+      type_text (native_window (top), argv[2]);
     g_string_append (out, "OK\n");
   } else if (!strcmp (c, "mouse") && argc >= 6) {
     NEED_TOP;
@@ -954,6 +1005,22 @@ run_command (const char *line)
                               g_ascii_strtod (argv[5], NULL), argc > 6 ? parse_mods (argv[6]) : 0,
                               argc > 7 ? atoi (argv[7]) : 1);
     g_string_append (out, ok ? "OK\n" : "ERR\n");
+  } else if (!strcmp (c, "makekeypress")) {
+    /* How window switchers can make a window key: with a click that is far
+     * outside of it, while the pointer is somewhere else */
+    NEED_TOP;
+    for (int up = 0; up < 2; up++)
+      [NSApp postEvent:[NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
+                                          location:NSMakePoint (300000, -300000)
+                                     modifierFlags:0
+                                         timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                      windowNumber:[native_window (top) windowNumber]
+                                           context:nil
+                                       eventNumber:0
+                                        clickCount:1
+                                          pressure:1.0]
+               atStart:NO];
+    g_string_append (out, "OK\n");
   } else if (!strcmp (c, "text")) {
     NEED_TOP;
     GetTextFunc f = (GetTextFunc) dlsym (RTLD_DEFAULT, "vte_terminal_get_text_format");

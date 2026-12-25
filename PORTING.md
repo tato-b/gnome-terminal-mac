@@ -218,6 +218,7 @@ whose checksums are in `macos/deps.sh`.
 | gtk 0008 | Names of keys as text |
 | gtk 0009 | Resizing at the edges, from an invisible border around the window that is as wide as on Ubuntu, in steps of character cells |
 | gtk 0010 | Work area from the application; windows that something else maximized count as maximized |
+| gtk 0011 | Focus for the window that the user clicks or picks in a window switcher. It could be in front without the focus, with a hollow cursor |
 | vte 0001 | Stack overflow with a high limit of open files |
 | vte 0002 | HTML on the clipboard as UTF-8, so that other apps can read it |
 | vte 0003 | Fast programs lost output that they wrote within milliseconds, and saw a wrong size of the terminal |
@@ -272,6 +273,9 @@ minute, with the window in front, and then the pointer and the focus go back. Th
 click on windows of other apps. They are skipped if somebody used the mouse or the keyboard in the last 20 seconds,
 if the terminal that runs it may not control the computer (System Settings > Privacy &
 Security > Accessibility), or with `GT_TEST_POINTER=0`.
+
+Keys are sent with the current keyboard layout. If that isn't a Latin one, commands go to
+the shell directly, but some tests, like `clipboard`, still need a Latin layout.
 
 `fullscreen` only runs when asked for, because the screen switches to another space.
 

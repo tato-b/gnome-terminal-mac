@@ -150,6 +150,7 @@ only what it changes in GTK.
 | | State | Notes |
 | --- | --- | --- |
 | Double click on the header bar | as in source | Maximizes and restores |
+| Switching to a window | same | The cursor blinks, and programs that asked for it are told. Tested with real activation, but without a real mouse: with clicks, and with what window switchers send. Clicks at the edges were only tested in the background. The first click also does what it is for, once. A context menu that is open stays open |
 | Middle click | not tested | Lowers the window and gives the focus to the next one. The tests keep their windows behind all others, so the order of windows is not the real one there |
 | Right click: window menu | same code | Items, order, look, and light or dark with the system from GNOME Shell. No picture to compare it with |
 | Window menu: Move, Resize | same code | With the arrow keys or the pointer, Return, Escape. Tested with the keys |

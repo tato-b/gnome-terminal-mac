@@ -1,0 +1,169 @@
+From f59c46ef8ddd8b0905c3723b654bff5a3d5c0172 Mon Sep 17 00:00:00 2001
+From: tato-b <258849403+tato-b@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:40:18 +0400
+Subject: [PATCH] quartz: Give windows the focus when they are switched to
+
+When macOS activates the application for a certain window, the window only gets
+the keyboard focus from the click that follows, and makeKeyWindow does nothing
+until then. GDK kept this click for itself, so AppKit has to get it, too.
+
+Window switchers also send a click that is outside of all screens. If the
+pointer was above another window of the application, GDK used that one instead.
+
+The window then was in front without the focus: with a hollow cursor and the
+colors of the background, until the next switch.
+---
+ gdk/quartz/GdkQuartzNSWindow.c | 31 +++++++++++++++++---
+ gdk/quartz/GdkQuartzNSWindow.h |  1 +
+ gdk/quartz/gdkevents-quartz.c  | 53 +++++++++++++++++++++++++++++++++-
+ 3 files changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/gdk/quartz/GdkQuartzNSWindow.c b/gdk/quartz/GdkQuartzNSWindow.c
+index 7c0176c..ace1774 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.c
++++ b/gdk/quartz/GdkQuartzNSWindow.c
+@@ -107,8 +107,7 @@
+       return;
+     }
+ 
+-  [NSApp activateIgnoringOtherApps:YES];
+-  [window makeKeyAndOrderFront:nil];
++  [window focusAtEdge];
+   if (edge >= 0)
+     [window beginManualResize:edge];
+ }
+@@ -291,6 +290,31 @@
+ #define NSMouseEntered NSEventTypeMouseEntered
+ #endif
+ 
++/* For a click that AppKit must not get, or it would resize the window, too */
++-(void)focusAtEdge
++{
++  NSEventType type;
++
++  [NSApp activateIgnoringOtherApps:YES];
++  [self makeKeyAndOrderFront:nil];
++  if ([self isKeyWindow])
++    return;
++
++  /* macOS waits for a click before it gives the window the focus. This one
++   * doesn't hit anything.
++   */
++  for (type = NSLeftMouseDown; type <= NSLeftMouseUp; type++)
++    [super sendEvent:[NSEvent mouseEventWithType:type
++                                        location:NSMakePoint (-100000, -100000)
++                                   modifierFlags:0
++                                       timestamp:[[NSProcessInfo processInfo] systemUptime]
++                                    windowNumber:[self windowNumber]
++                                         context:nil
++                                     eventNumber:0
++                                      clickCount:1
++                                        pressure:1.0]];
++}
++
+ -(void)sendEvent:(NSEvent *)event
+ {
+   switch ([event type])
+@@ -313,8 +337,7 @@
+       /* The press that starts to resize, see test_resize() */
+       if (inManualResize)
+         {
+-          [NSApp activateIgnoringOtherApps:YES];
+-          [self makeKeyAndOrderFront:nil];
++          [self focusAtEdge];
+           return;
+         }
+       break;
+diff --git a/gdk/quartz/GdkQuartzNSWindow.h b/gdk/quartz/GdkQuartzNSWindow.h
+index 61b9430..255d6b8 100644
+--- a/gdk/quartz/GdkQuartzNSWindow.h
++++ b/gdk/quartz/GdkQuartzNSWindow.h
+@@ -54,6 +54,7 @@
+ -(void)beginManualMove;
+ -(BOOL)trackManualMove;
+ -(BOOL)isInManualResizeOrMove;
++-(void)focusAtEdge;
+ -(void)beginManualResize:(GdkWindowEdge)edge;
+ -(BOOL)trackManualResize;
+ -(void)endManualResize;
+diff --git a/gdk/quartz/gdkevents-quartz.c b/gdk/quartz/gdkevents-quartz.c
+index 53bc22e..c2786c2 100644
+--- a/gdk/quartz/gdkevents-quartz.c
++++ b/gdk/quartz/gdkevents-quartz.c
+@@ -1521,6 +1521,41 @@ test_resize (NSEvent *event, GdkWindow *toplevel, gint x, gint y)
+ #define GDK_QUARTZ_APPLICATION_DEACTIVATED NSEventSubtypeApplicationDeactivated
+ #endif
+ 
++/* Window switchers give a window the focus with a click for it that is far
++ * outside of all screens, so that it doesn't hit anything. A button that is
++ * released there may belong to something else, like a drag.
++ */
++static gboolean
++is_focus_click (NSEvent *nsevent)
++{
++  static gboolean pressed;
++  NSEventType type = [nsevent type];
++  NSPoint point;
++  NSScreen *screen;
++
++  if (type == GDK_QUARTZ_LEFT_MOUSE_UP && pressed)
++    {
++      pressed = FALSE;
++      return TRUE;
++    }
++
++  if (type != GDK_QUARTZ_LEFT_MOUSE_DOWN)
++    return FALSE;
++
++  pressed = FALSE;
++
++  point = [(GdkQuartzNSWindow *)[nsevent window] convertPointToScreen:[nsevent locationInWindow]];
++  for (screen in [NSScreen screens])
++    {
++      /* The pointer can be at the end of the last pixel */
++      if (NSPointInRect (point, NSInsetRect ([screen frame], -1, -1)))
++        return FALSE;
++    }
++
++  pressed = TRUE;
++  return TRUE;
++}
++
+ static gboolean
+ gdk_event_translate (GdkEvent *event,
+                      NSEvent  *nsevent)
+@@ -1601,6 +1636,12 @@ gdk_event_translate (GdkEvent *event,
+         return FALSE;
+     }
+ 
++  /* Leave these to AppKit. Here they would be for the window that is under the
++   * pointer, and the other one would not get the focus.
++   */
++  if (nswindow && is_focus_click (nsevent))
++    return FALSE;
++
+   /* Ignore events and break grabs while the window is being
+    * dragged. This is a workaround for the window getting events for
+    * the window title.
+@@ -1721,7 +1762,17 @@ gdk_event_translate (GdkEvent *event,
+           grab = _gdk_display_get_last_device_grab (_gdk_display,
+                                                     gdk_seat_get_pointer (seat));
+           if (!grab)
+-            [impl->toplevel makeKeyWindow];
++            {
++              /* After the application was activated for a certain window,
++               * makeKeyWindow does nothing. macOS waits for the click, so AppKit
++               * has to get it, too.
++               */
++              if (event_type == GDK_QUARTZ_LEFT_MOUSE_DOWN && nswindow == impl->toplevel)
++                [nswindow sendEvent:nsevent];
++
++              if (![impl->toplevel isKeyWindow])
++                [impl->toplevel makeKeyWindow];
++            }
+ 
+         }
+     }
+-- 
+2.54.0 (Apple Git-157)
+
